@@ -1,0 +1,19 @@
+dependencies {
+
+    // Kilabash tool chains
+    // implementation ("curse.maven:ldlib2-626676:8813684")
+    // implementation ("curse.maven:photon2-871522:8824095")
+    implementation ("local:ldlib2-neoforge-1.21.1:2.2.50-all")
+    compileOnly ("local:kilagraph-neoforge-1.21.1:21.1.0.19")
+    compileOnly ("local:minebox3d-1.21.1:21.1.0.5")
+    implementation ("local:photon-neoforge-1.21.1:2.2.12-all")
+    implementation ("local:entitystudio-1.21.1:21.0.0.4.alpha-all")
+
+    //       ++ Entity Studio entitystudio-1.21.1-21.0.0.1-all
+
+    // jei
+    implementation("mezz.jei:jei-${minecraft_version}-neoforge:${jei_version}")
+
+    // temp use f**k ef
+    // implementation ("curse.maven:EF-405076:8175609")
+}

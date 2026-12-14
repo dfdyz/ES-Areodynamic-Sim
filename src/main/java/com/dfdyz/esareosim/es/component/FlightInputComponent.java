@@ -1,0 +1,122 @@
+package com.dfdyz.esareosim.es.component;
+
+import com.lowdragmc.entitystudio.core.script.ScriptCallable;
+import com.lowdragmc.entitystudio.core.script.ScriptClass;
+import com.lowdragmc.entitystudio.runtime.control.PlayerInputComponent;
+import com.lowdragmc.entitystudio.runtime.input.TriggerEvent;
+import com.lowdragmc.entitystudio.runtime.prefab.*;
+import com.lowdragmc.lowdraglib2.configurator.annotation.ConfigNumber;
+import com.lowdragmc.lowdraglib2.configurator.annotation.Configurable;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Vector3f;
+
+@ScriptClass(category = "es_input")
+public final class FlightInputComponent extends PlayerInputComponent {
+    public static final String TYPE = "es_areo_sim:flight_input";
+    public static final String WHEEL = "es_areo_sim.wheel";
+
+    private static AssetRef input(String name) {
+        return AssetRef.of("file(./ldlib2/assets/es_areo_sim/input/" + name + ".es_input_action.nbt)");
+    }
+
+    @Configurable(name = "es_areo_sim.flight.pitch") @ESAssetRef(ESAssetKinds.INPUT_ACTION_ID)
+    private AssetRef pitch = input("pitch");
+    @Configurable(name = "es_areo_sim.flight.roll") @ESAssetRef(ESAssetKinds.INPUT_ACTION_ID)
+    private AssetRef roll = input("roll");
+    @Configurable(name = "es_areo_sim.flight.yaw") @ESAssetRef(ESAssetKinds.INPUT_ACTION_ID)
+    private AssetRef yaw = input("yaw");
+    @Configurable(name = "es_areo_sim.flight.horizontal") @ESAssetRef(ESAssetKinds.INPUT_ACTION_ID)
+    private AssetRef horizontal = input("horizontal");
+    @Configurable(name = "es_areo_sim.flight.vertical") @ESAssetRef(ESAssetKinds.INPUT_ACTION_ID)
+    private AssetRef vertical = input("vertical");
+    @Configurable(name = "es_areo_sim.flight.throttle") @ESAssetRef(ESAssetKinds.INPUT_ACTION_ID)
+    private AssetRef throttle = input("throttle");
+    @Configurable(name = "es_areo_sim.flight.gear") @ESAssetRef(ESAssetKinds.INPUT_ACTION_ID)
+    private AssetRef gear = input("gear");
+    @Configurable(name = "es_areo_sim.flight.canopy") @ESAssetRef(ESAssetKinds.INPUT_ACTION_ID)
+    private AssetRef canopy = input("canopy");
+    @Configurable(name = "es_areo_sim.flight.brake") @ESAssetRef(ESAssetKinds.INPUT_ACTION_ID)
+    private AssetRef brake = input("brake");
+    @Configurable(name = "es_areo_sim.flight.sensitivity") @ConfigNumber(range = {0.01, 1})
+    public float mouseSensitivity = 0.15f;
+    @Configurable(name = "es_areo_sim.flight.hud")
+    public boolean showIndicator = true;
+
+    private transient boolean acquired;
+    private transient float targetYaw, targetPitch;
+    private transient int pending;
+
+    @Override
+    public String type() { return TYPE; }
+
+    @Override
+    public boolean steeredHere() {
+        var host = hostEntity();
+        return host != null && host.level().isClientSide() && host.getControllingPassenger() instanceof Player player && player.isLocalPlayer();
+    }
+
+    private float value(AssetRef ref) {
+        if (ref.isEmpty()) return 0;
+        var instance = action(ref.ref());
+        return instance != null && instance.fires(TriggerEvent.TRIGGERED) ? instance.value().x() : 0;
+    }
+
+    private int axis(AssetRef ref, int positive) {
+        float amount = value(ref);
+        return amount > 0 ? positive : amount < 0 ? positive << 1 : 0;
+    }
+
+    @Override
+    public void updateFrame(float seconds) {
+        super.updateFrame(seconds);
+        if (!steeredHere() || !isActive()) {
+            resetAim();
+            return;
+        }
+        var flight = owner().getComponent(FlightComponent.class);
+        if (flight == null || !flight.isActive()) return;
+        acquire();
+        setTargetAngles(targetYaw + mouseSensitivity * value(horizontal), targetPitch + mouseSensitivity * value(vertical));
+        float scroll = value(throttle);
+        if (scroll != 0 && Float.isFinite(scroll)) flight.rpc("wheel", Math.clamp(scroll, -120f, 120f));
+        if (value(gear) != 0) pending |= 256;
+        if (value(canopy) != 0) pending |= 512;
+        if (value(brake) != 0) pending |= 1024;
+    }
+
+    void resetAim() {
+        acquired = false;
+        pending = 0;
+    }
+
+    void acquire() {
+        if (acquired) return;
+        var forward = owner().levelRotation().transform(new Vector3f(0, 0, -1));
+        setTargetAngles((float) Math.toDegrees(Math.atan2(-forward.x, forward.z)),
+                (float) -Math.toDegrees(Math.asin(Math.clamp(forward.y, -1f, 1f))));
+        acquired = true;
+    }
+
+    @ScriptCallable
+    public void setTargetAngles(float azimuth, float elevation) {
+        if (!Float.isFinite(azimuth) || !Float.isFinite(elevation)) return;
+        targetYaw = Mth.wrapDegrees(azimuth);
+        targetPitch = Math.clamp(elevation, -85f, 85f);
+    }
+
+    @ScriptCallable(pure = true)
+    public float targetYaw() { return targetYaw; }
+    @ScriptCallable(pure = true)
+    public float targetPitch() { return targetPitch; }
+    @ScriptCallable(pure = true)
+    public Vector3f target() { return Vec3.directionFromRotation(targetPitch, targetYaw).toVector3f(); }
+
+    void send(FlightComponent flight) {
+        acquire();
+        int mask = axis(pitch, 4) | axis(roll, 16) | axis(yaw, 64) | pending;
+        flight.rpc("controls", mask, target());
+        pending = 0;
+    }
+}

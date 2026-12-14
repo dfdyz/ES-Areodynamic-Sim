@@ -1,0 +1,1 @@
+J10C import: [ImportIssue[severity=ERROR, code=conversion_failed, message=Import failed: java.lang.NullPointerException: Cannot invoke "de.javagl.jgltf.model.AccessorData.getNumElements()" because "data" is null]] {}

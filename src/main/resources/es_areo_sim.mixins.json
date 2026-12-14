@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "package": "com.dfdyz.esareosim.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "AircraftVehicleMixin"
+  ],
+  "client": ["WheelAxisMixin", "WheelCatalogueMixin", "FlightSeatMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}
