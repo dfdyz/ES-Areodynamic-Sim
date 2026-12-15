@@ -451,6 +451,10 @@ public final class FlightScenario implements UIScenario {
                     context.check("saturation prevents windup", Math.abs(residual.pitch()) + Math.abs(residual.yaw()) + Math.abs(residual.roll()) < 0.001f);
                 }).serverTicks(5).screenshot("internal_glow").step("internal glow", context -> {
                     context.check("80 percent internal glow only", local().throttle() == 0.8f && exhaust("burner") && !exhaust("afterburner"));
+                    var glow = local().owner().findByName("burner").getComponent(com.lowdragmc.entitystudio.client.fx.PhotonFxPlayerComponent.class).fxInstance();
+                    var wall = (com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter) glow.object("glow0");
+                    context.check("wall recessed inside nozzle", Math.abs(wall.transform().localPosition().z + 0.12f) < 0.001f);
+                    context.check("wall warming up", wall.getRGBAColor().w > 0 && wall.getRGBAColor().w < 0.16f, "0..0.16", wall.getRGBAColor().w);
                     var arm = local().owner().findByName("Chase").getComponent(CameraComponent.class).arm();
                     arm.owner().transform().localPosition(0, 2.2f - local().hostEntity().getEyeHeight(), 8.4f);
                     arm.targetArmLength = 4;
@@ -504,6 +508,10 @@ public final class FlightScenario implements UIScenario {
                 }).serverTicks(5).server("accelerate", context -> {
                     motion(context);
                     context.check("first decrease stops at 100 percent", ESEntityRuntime.find(context.player().getVehicle(), FlightComponent.class).throttle() == 1);
+                }).step("afterburner cooling", context -> {
+                    var plume = local().owner().findByName("afterburner").getComponent(com.lowdragmc.entitystudio.client.fx.PhotonFxPlayerComponent.class).fxInstance();
+                    var chamber = (com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter) plume.object("chamber0");
+                    context.check("chamber fades before stopping", local().throttle() == 1 && chamber.getRGBAColor().w > 0 && chamber.getRGBAColor().w < 0.75f, "0..0.75", chamber.getRGBAColor().w);
                 }).serverTicks(22).server("takeoff roll", context -> {
                     motion(context);
                     var flight = ESEntityRuntime.find(context.player().getVehicle(), FlightComponent.class);

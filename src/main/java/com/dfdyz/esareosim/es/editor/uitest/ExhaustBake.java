@@ -59,8 +59,8 @@ public final class ExhaustBake implements UIScenario {
             var flame = material("flame", 0.25f, 0.54f, 1f);
             var inner = material("inner", 1f, 0.48f, 0.68f);
             var inside = new FX();
-            inside.getFxData().objects().add(particle("glow0", glow, 0, 0.44f));
-            inside.getFxData().objects().add(particle("glow1", glow, 0.11f, 0.43f));
+            inside.getFxData().objects().add(particle("glow0", glow, -0.12f, 0.44f));
+            inside.getFxData().objects().add(particle("glow1", glow, -0.01f, 0.43f));
             save("burner", inside);
             var plume = new FX();
             plume.getFxData().objects().add(particle("chamber0", core, -0.13f, 0.46f));

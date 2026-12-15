@@ -49,7 +49,7 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
     private transient float appliedRudder;
     private transient FxPlayer burner, plume;
     private transient FxHandle lastBurner, lastPlume;
-    private transient float lastThrottle = Float.NaN;
+    private transient float wallAlpha, chamberAlpha, plumeAlpha, boost;
 
     public float appliedRudder() { return appliedRudder; }
     private final float[] previous = new float[4];
@@ -92,22 +92,35 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
             animation.addRigLayer(this);
         }
         advance(flight, seconds);
-        playback(burner, flight.throttle() >= 0.8f);
-        playback(plume, flight.afterburner());
+        float throttle = flight.throttle();
+        float targetBoost = Math.clamp((throttle - 1) * 10, 0f, 1f);
+        float wall = throttle < 0.8f ? 0 : 0.16f + 0.29f * Math.clamp((throttle - 0.8f) * 5, 0f, 1f);
+        float chamber = flight.afterburner() ? 0.75f + 0.15f * targetBoost : 0;
+        float tail = flight.afterburner() ? 0.12f + 0.055f * targetBoost : 0;
+        boolean changing = wall != wallAlpha || chamber != chamberAlpha || tail != plumeAlpha || targetBoost != boost;
+        wallAlpha = fade(wallAlpha, wall, seconds, 0.14f);
+        chamberAlpha = fade(chamberAlpha, chamber, seconds, 0.085f);
+        plumeAlpha = fade(plumeAlpha, tail, seconds, 0.085f);
+        boost = fade(boost, targetBoost, seconds, 0.085f);
+        playback(burner, wallAlpha > 0);
+        playback(plume, chamberAlpha > 0 || plumeAlpha > 0);
         var inside = burner == null ? null : burner.instance();
         var outside = plume == null ? null : plume.instance();
-        if (inside != lastBurner || outside != lastPlume || flight.throttle() != lastThrottle) {
+        if (inside != lastBurner || outside != lastPlume || changing) {
             lastBurner = inside;
             lastPlume = outside;
-            lastThrottle = flight.throttle();
-            if (inside != null || outside != null) Exhaust.update(inside, outside, lastThrottle);
+            if (inside != null || outside != null) Exhaust.update(inside, outside, wallAlpha, chamberAlpha, plumeAlpha, boost);
         }
     }
 
+    private static float fade(float current, float target, float seconds, float timeConstant) {
+        float next = current + (target - current) * (float) -Math.expm1(-Math.max(0, seconds) / timeConstant);
+        return Math.abs(next - target) < 0.001f ? target : next;
+    }
+
     private static final class Exhaust {
-        static void update(FxHandle inside, FxHandle outside, float throttle) {
-            float boost = Math.clamp((throttle - 1) * 10, 0f, 1f);
-            var color = new org.joml.Vector4f(1, 1, 1, 0.16f + 0.29f * Math.clamp((throttle - 0.8f) * 5, 0f, 1f));
+        static void update(FxHandle inside, FxHandle outside, float wallAlpha, float chamberAlpha, float plumeAlpha, float boost) {
+            var color = new org.joml.Vector4f(1, 1, 1, wallAlpha);
             if (inside instanceof com.lowdragmc.entitystudio.client.fx.PhotonFxInstance glow) {
                 for (int index = 0; index < 2; index++) {
                     if (glow.object("glow" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter emitter) {
@@ -116,7 +129,7 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
                 }
             }
             if (outside instanceof com.lowdragmc.entitystudio.client.fx.PhotonFxInstance flame) {
-                color.w = 0.75f + 0.15f * boost;
+                color.w = chamberAlpha;
                 for (int index = 0; index < 3; index++) {
                     if (flame.object("chamber" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter emitter) {
                         emitter.setRGBAColor(color);
@@ -127,7 +140,7 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
                     if (flame.object("plume" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter emitter) {
                         float progress = index / 23f;
                         emitter.transform().localPosition(new Vector3f(0, 0, length * progress));
-                        color.w = (0.12f + 0.055f * boost) * (1 - 0.78f * progress);
+                        color.w = plumeAlpha * (1 - 0.78f * progress);
                         emitter.setRGBAColor(color);
                     }
                 }
@@ -208,7 +221,7 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
         playback(plume, false);
         burner = plume = null;
         lastBurner = lastPlume = null;
-        lastThrottle = Float.NaN;
+        wallAlpha = chamberAlpha = plumeAlpha = boost = 0;
         flight = null;
         sampled = false;
         bound = null;

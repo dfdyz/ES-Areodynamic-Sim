@@ -34,6 +34,19 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
 def uiTestSelection = providers.gradleProperty('uiTest').getOrElse('').trim()
 
+tasks.register('syncJ10cBuiltin', Copy) {
+    group = 'aircraft authoring'
+    description = 'Publish the edited ES J-10C prefab without regenerating its assets.'
+    def edited = layout.projectDirectory.file('run/ldlib2/assets/es/prefabs/j10c.esprefab')
+    inputs.file(edited)
+    from(edited)
+    into(layout.projectDirectory.dir('src/main/resources/assets/es_areo_sim/prefabs'))
+}
+
+tasks.named('processResources') {
+    mustRunAfter('syncJ10cBuiltin')
+}
+
 neoForge {
     // Specify the version of NeoForge to use.
     version = project.neo_version
