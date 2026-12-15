@@ -165,7 +165,9 @@ public final class AerodynamicSurfaceComponent extends ESComponent implements Ph
     @Override
     public void updateTick(float deltaSeconds) {
         Level level = level();
-        LevelPhysicsScene next = level == null || level.isClientSide() || !isActive()
+        var holder = resolveHolder();
+        var flight = holder == null ? null : holder.owner().getComponent(FlightComponent.class);
+        LevelPhysicsScene next = level == null || level.isClientSide() || !isActive() || (flight != null && flight.isActive())
                 ? null : LevelPhysicsScene.of(level);
         if (next == scene) return;
         detachScene();
@@ -213,7 +215,7 @@ public final class AerodynamicSurfaceComponent extends ESComponent implements Ph
         return (float) (1.225 * Math.pow(ratio, 4.25588) * Math.exp(-Math.max(0, height - 11000) / 6341.62));
     }
 
-    private void applySurface(ESObject root, Body body) {
+    void applySurface(ESObject root, Body body) {
         if (!(span > 0 && chord > 0)) return;
         Vector3d origin = body.position(new Vector3d());
         density = airDensity((origin.y - level().getSeaLevel()) * altitudeScale);
@@ -234,7 +236,7 @@ public final class AerodynamicSurfaceComponent extends ESComponent implements Ph
 
         double alpha = Math.atan2(-velocity.dot(up), velocity.dot(forward));
         double pitchRate = -body.angularVelocity(new Vector3f()).dot(axis);
-        Loads loads = sampleLoads(alpha, speed, pitchRate, density);
+        Loads loads = sampleLoads(alpha, speed, pitchRate, density, surface.getScale(new Vector3f()));
         angleOfAttack = (float) Math.toDegrees(alpha);
         lift = loads.lift();
         drag = loads.drag();
@@ -246,6 +248,16 @@ public final class AerodynamicSurfaceComponent extends ESComponent implements Ph
     public record Loads(float lift, float drag) {}
 
     public Loads sampleLoads(double alpha, float speed, double pitchRate, float airDensity) {
+        return sampleLoads(alpha, speed, pitchRate, airDensity, surfaceScale());
+    }
+
+    public Vector3f surfaceScale() {
+        return owner() == null ? new Vector3f(1) : owner().transform().localToWorld().getScale(new Vector3f());
+    }
+
+    private Loads sampleLoads(double alpha, float speed, double pitchRate, float airDensity, Vector3f scale) {
+        float span = this.span * scale.x;
+        float chord = this.chord * scale.z;
         if (!(span > 0 && chord > 0)) return new Loads(0, 0);
         double aspect = span / chord;
         double blend = 1 / (1 + Math.exp((Math.abs(alpha) - Math.toRadians(stallAngle)) * 32));

@@ -51,7 +51,7 @@ neoForge {
     runs {
         client {
             client()
-            if (!uiTestSelection || uiTestSelection == 'j10c_bake') {
+            if (!uiTestSelection || uiTestSelection in ['j10c_bake', 'exhaust_bake', 'aircraft_materials']) {
                 systemProperty 'ldlib2.assets.es_areo_sim', file('src/main/resources/assets/es_areo_sim').absolutePath
             }
             // Comma-separated list of namespaces to load gametests from. Empty = all namespaces.

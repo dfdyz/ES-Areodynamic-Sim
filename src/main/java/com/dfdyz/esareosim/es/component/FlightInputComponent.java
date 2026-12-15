@@ -1,9 +1,12 @@
 package com.dfdyz.esareosim.es.component;
 
 import com.lowdragmc.entitystudio.core.script.ScriptCallable;
+import com.lowdragmc.entitystudio.core.movement.MoveIntentBuilder;
 import com.lowdragmc.entitystudio.core.script.ScriptClass;
 import com.lowdragmc.entitystudio.runtime.control.PlayerInputComponent;
 import com.lowdragmc.entitystudio.runtime.input.TriggerEvent;
+import com.lowdragmc.entitystudio.client.input.ClientKeys;
+import com.lowdragmc.entitystudio.runtime.input.KeySpec;
 import com.lowdragmc.entitystudio.runtime.prefab.*;
 import com.lowdragmc.lowdraglib2.configurator.annotation.ConfigNumber;
 import com.lowdragmc.lowdraglib2.configurator.annotation.Configurable;
@@ -46,7 +49,9 @@ public final class FlightInputComponent extends PlayerInputComponent {
 
     private transient boolean acquired;
     private transient float targetYaw, targetPitch;
-    private transient int pending;
+    private transient float lookYaw, lookPitch;
+    private transient int switches;
+    private transient float commandedThrottle;
 
     @Override
     public String type() { return TYPE; }
@@ -78,24 +83,48 @@ public final class FlightInputComponent extends PlayerInputComponent {
         var flight = owner().getComponent(FlightComponent.class);
         if (flight == null || !flight.isActive()) return;
         acquire();
-        setTargetAngles(targetYaw + mouseSensitivity * value(horizontal), targetPitch + mouseSensitivity * value(vertical));
+        float yawDelta = mouseSensitivity * value(horizontal);
+        float pitchDelta = mouseSensitivity * value(vertical);
+        if (ClientKeys.sample(KeySpec.raw("key.keyboard.left.alt")).value().x() > 0) {
+            lookYaw = Mth.wrapDegrees(lookYaw + yawDelta);
+            lookPitch = Math.clamp(lookPitch + pitchDelta, -85f, 85f);
+        } else {
+            setTargetAngles(targetYaw + yawDelta, targetPitch + pitchDelta);
+            lookYaw = targetYaw;
+            lookPitch = targetPitch;
+        }
+        var driver = hostEntity().getControllingPassenger();
+        if (driver != null) {
+            float yaw = driver.getYRot() + Mth.wrapDegrees(lookYaw - driver.getYRot());
+            driver.yRotO = yaw;
+            driver.setYRot(yaw);
+            driver.setYHeadRot(yaw);
+            driver.xRotO = lookPitch;
+            driver.setXRot(lookPitch);
+        }
         float scroll = value(throttle);
-        if (scroll != 0 && Float.isFinite(scroll)) flight.rpc("wheel", Math.clamp(scroll, -120f, 120f));
-        if (value(gear) != 0) pending |= 256;
-        if (value(canopy) != 0) pending |= 512;
-        if (value(brake) != 0) pending |= 1024;
+        if (scroll != 0 && Float.isFinite(scroll)) commandedThrottle = HeadingControl.throttle(commandedThrottle,
+                Math.clamp(scroll, -120f, 120f), flight.wheelSensitivity);
+        if (value(gear) != 0) switches ^= 256;
+        if (value(canopy) != 0) switches ^= 512;
+        if (value(brake) != 0) switches ^= 1024;
     }
 
     void resetAim() {
         acquired = false;
-        pending = 0;
+        commandedThrottle = 0;
     }
 
     void acquire() {
         if (acquired) return;
+        var flight = owner().getComponent(FlightComponent.class);
+        switches = flight.frame().switches;
+        commandedThrottle = flight.throttle();
         var forward = owner().levelRotation().transform(new Vector3f(0, 0, -1));
         setTargetAngles((float) Math.toDegrees(Math.atan2(-forward.x, forward.z)),
                 (float) -Math.toDegrees(Math.asin(Math.clamp(forward.y, -1f, 1f))));
+        lookYaw = targetYaw;
+        lookPitch = targetPitch;
         acquired = true;
     }
 
@@ -113,10 +142,13 @@ public final class FlightInputComponent extends PlayerInputComponent {
     @ScriptCallable(pure = true)
     public Vector3f target() { return Vec3.directionFromRotation(targetPitch, targetYaw).toVector3f(); }
 
-    void send(FlightComponent flight) {
+    @Override
+    protected void onProduceInput(int simTick, MoveIntentBuilder out) {
+        if (!steeredHere()) return;
         acquire();
-        int mask = axis(pitch, 4) | axis(roll, 16) | axis(yaw, 64) | pending;
-        flight.rpc("controls", mask, target());
-        pending = 0;
+        var intent = out.block(FlightIntent.TYPE);
+        intent.keys = axis(pitch, 4) | axis(roll, 16) | axis(yaw, 64) | switches;
+        intent.heading.set(target());
+        intent.throttle = commandedThrottle;
     }
 }

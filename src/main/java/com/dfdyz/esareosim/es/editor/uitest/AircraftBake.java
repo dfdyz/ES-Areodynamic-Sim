@@ -5,7 +5,8 @@ import com.dfdyz.esareosim.es.component.AerodynamicSurfaceComponent;
 import com.dfdyz.esareosim.es.component.FlightComponent;
 import com.dfdyz.esareosim.es.component.FlightInputComponent;
 import com.dfdyz.esareosim.es.component.FlightRig;
-import com.dfdyz.esareosim.es.component.FlightCameraComponent;
+import com.dfdyz.esareosim.es.component.SeatComponent;
+import com.lowdragmc.entitystudio.runtime.body.BodyShapeComponent;
 import com.lowdragmc.entitystudio.core.collision.CollisionProfiles;
 import com.lowdragmc.entitystudio.core.collision.CollisionChannels;
 import com.lowdragmc.entitystudio.core.collision.CollisionEnabled;
@@ -54,6 +55,8 @@ public final class AircraftBake implements UIScenario {
             var model = PrefabBuilder.instantiate(new ESObject("Import"), source, false);
             if (model == null) throw new IllegalStateException(issues.toString());
             model.setParent(null, false);
+            model.getComponentInChildren(MeshRendererBase.class).setMaterials(new String[]{
+                    AircraftMaterials.reference(0), AircraftMaterials.reference(1), AircraftMaterials.reference(2)});
             model.transform().localPosition(0, 0.01534355f, 0);
             var animation = model.getComponent(AnimationComponent.class);
             animation.pause();
@@ -71,27 +74,23 @@ public final class AircraftBake implements UIScenario {
             collider(root, EsShape.box(2, 0.25f, 2), 0, 1.6f, 1.3f).rotationDegrees().y = 45;
             collider(root, EsShape.capsule(0.75f, 2.05f), 0, 2.3f, -5.5f).rotationDegrees().x = 84.7f;
             collider(root, EsShape.box(0.2f, 2.15f, 1.45f), 0, 4, 6.5f).rotationDegrees().x = 30;
-            var seat = child(root, "Pilot", 0, 1.4853436f, -4.05f);
-            var controls = root.addComponent(new FlightInputComponent());
-            var eyes = child(seat, "Eyes", 0, 1.62f, -0.25f).addComponent(new FlightCameraComponent());
-            eyes.input.set(controls);
-            eyes.followViewRotation = true;
+            var seat = child(root, "Pilot", 0, 2.0453436f, -4.48f);
+            root.addComponent(new FlightInputComponent());
+            var shape = root.addComponent(new BodyShapeComponent());
+            shape.shapes().clear();
+            shape.standing(0, 0, 2.1f);
+            var eyes = child(seat, "Eyes", 0, 1.06f, 0.18f).addComponent(new CameraComponent());
             eyes.pitchMin = -85;
             eyes.pitchMax = 85;
             eyes.anchor = CameraAnchor.OBJECT;
             eyes.perspective = PerspectiveFilter.FIRST_PERSON;
             eyes.vanillaHands = VanillaHands.NONE;
-            var boom = child(root, "Boom", 0, 4.375344f, 0);
-            boom.transform().setLocalRotationDegrees(new Vector3f(-8, 0, 0));
+            var boom = child(root, "Boom", 0, 2.275344f, 0);
             var arm = boom.addComponent(new SpringArmComponent());
-            arm.followViewRotation = true;
-            arm.rotationLagSpeed = 0;
+            arm.rotationLagSpeed = 2f;
             arm.targetArmLength = 18;
-            arm.inheritRoll = false;
-            var chase = child(boom, "Chase", 0, 0, 0).addComponent(new FlightCameraComponent());
-            chase.input.set(controls);
-            chase.pitchOffset = 9;
-            chase.anchor = CameraAnchor.OBJECT;
+            arm.inheritRoll = true;
+            var chase = child(boom, "Chase", 0, 0, 0).addComponent(new CameraComponent());
             chase.pitchMin = -85;
             chase.pitchMax = 85;
             chase.perspective = PerspectiveFilter.THIRD_PERSON;
@@ -135,11 +134,26 @@ public final class AircraftBake implements UIScenario {
             }
             var flight = root.addComponent(new FlightComponent());
             flight.landingGear.set(gear);
-            flight.bindAircraft(seat, door, rigid, panel(root, "Left-BACK"), panel(root, "Right-BACK"), panel(root, "ForeLeft"),
+            var pilot = seat.addComponent(new SeatComponent());
+            pilot.exit.set(door);
+            pilot.turnLookWithBody = false;
+            flight.bindAircraft(rigid, panel(root, "Left-BACK"), panel(root, "Right-BACK"), panel(root, "ForeLeft"),
                     panel(root, "ForeRight"), panel(root, "Fin"));
             root.addComponent(new FlightRig()).bind(flight, animation);
+            ExhaustBake.write();
+            exhaust(root, "burner", 7.37f);
+            exhaust(root, "afterburner", 7.58f);
             context.check("Save ES aircraft", PrefabLoader.write(FlightComponent.ID, root));
         });
+    }
+
+    private static void exhaust(ESObject root, String name, float aft) {
+        var anchor = child(root, name, 0, 1.974f, aft);
+        var player = anchor.addComponent(new com.lowdragmc.entitystudio.client.fx.PhotonFxPlayerComponent());
+        player.setPlayOnEnable(false);
+        player.setAttached(true);
+        player.setLoop(true);
+        player.setFx(ESAerodynamicsSim.MODID + ":" + name);
     }
 
     private static AerodynamicSurfaceComponent panel(ESObject root, String name) {

@@ -1,10 +1,16 @@
 package com.dfdyz.esareosim.es.component;
 
 import com.dfdyz.esareosim.ESAerodynamicsSim;
-import com.lowdragmc.entitystudio.core.rpc.*;
-import com.lowdragmc.entitystudio.core.movement.Orientation;
-import com.lowdragmc.entitystudio.core.state.ESStateField;
-import com.lowdragmc.entitystudio.core.state.ESStateSchema;
+import com.lowdragmc.entitystudio.core.movement.ModeTable;
+import com.lowdragmc.entitystudio.core.movement.MoveInput;
+import com.lowdragmc.entitystudio.core.movement.MovementUtils;
+import com.lowdragmc.entitystudio.runtime.movement.*;
+import com.lowdragmc.minebox3d.physics.Body;
+import com.lowdragmc.minebox3d.physics.MassData;
+import java.util.ArrayList;
+import java.util.List;
+import com.lowdragmc.entitystudio.runtime.body.BodyShapeComponent;
+import com.lowdragmc.entitystudio.runtime.entity.ESEntityRuntime;
 import com.lowdragmc.entitystudio.runtime.entity.Rideable;
 import com.lowdragmc.entitystudio.core.script.ScriptClass;
 import com.lowdragmc.entitystudio.core.script.ScriptCallable;
@@ -15,13 +21,11 @@ import com.lowdragmc.entitystudio.runtime.prefab.*;
 import com.lowdragmc.lowdraglib2.configurator.annotation.ConfigNumber;
 import com.lowdragmc.lowdraglib2.configurator.annotation.Configurable;
 import net.minecraft.commands.Commands;
-import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.entity.vehicle.DismountHelper;
+import net.neoforged.neoforge.event.entity.EntityEvent;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -33,26 +37,16 @@ import org.joml.Vector3d;
 import org.joml.Vector3f;
 
 @ScriptClass(category = "es_movement")
-public final class FlightComponent extends ESComponent implements Rideable {
+public final class FlightComponent extends MovementComponent {
     public static final String SOURCE = "96c4ac21-a117-43b0-a4c4-184229be350a";
     public static final ResourceLocation ID = ResourceLocation.fromNamespaceAndPath(ESAerodynamicsSim.MODID, "j10c");
     private static final String TYPE = ESAerodynamicsSim.MODID + ":flight";
-    private transient ESObject seat;
     private transient ESObject gearGroup;
-    private final transient Vector3d drawnPosition = new Vector3d();
-    private final transient Vector3d frameSample = new Vector3d();
-    private final transient Vector3f frameVelocity = new Vector3f();
-    private transient Vec3 renderOffset = Vec3.ZERO;
-    private transient boolean tracking;
+    private static final float GEAR_TRAVEL_SECONDS = 3f;
+    private transient List<AerodynamicSurfaceComponent> airfoils = List.of();
     private transient RigidBodyComponent rigid;
     private transient AerodynamicSurfaceComponent left, right, foreLeft, foreRight, fin;
-    private transient int keys, switches, timeout;
-    private transient float throttle;
     private transient int epoch = -1;
-    @Configurable(name = "es_areo_sim.flight.seat")
-    private ESObjectRef pilot = new ESObjectRef();
-    @Configurable(name = "es_areo_sim.flight.exit")
-    private ESObjectRef exit = new ESObjectRef();
     @Configurable(name = "es_areo_sim.flight.gearGroup")
     public ESObjectRef landingGear = new ESObjectRef();
     @Configurable(name = "es_areo_sim.flight.strutHeight")
@@ -70,9 +64,11 @@ public final class FlightComponent extends ESComponent implements Rideable {
     @Configurable(name = "es_areo_sim.flight.fin") @ESComponentRefType(AerodynamicSurfaceComponent.class)
     private ESComponentRef finRef = new ESComponentRef();
     private final transient HeadingControl control = new HeadingControl();
-    private final transient Vector3f heading = new Vector3f();
-    private final transient Vector3f panels = new Vector3f();
-    private transient float rudder;
+    private final transient MassData mass = new MassData();
+
+    public FlightComponent() {
+        setRigidBodies(RigidBodyInteraction.PHYSICS);
+    }
 
     @Configurable(name = "es_areo_sim.flight.boundary")
     @ConfigNumber(range = {0, 80})
@@ -94,6 +90,31 @@ public final class FlightComponent extends ESComponent implements Rideable {
     @ConfigNumber(range = {1, 360})
     public float slewRate = 90;
 
+    @Configurable(name = "es_areo_sim.flight.pitch_kp") @ConfigNumber(range = {0, 20})
+    public float pitchKp = 2.4f;
+    @Configurable(name = "es_areo_sim.flight.pitch_ki") @ConfigNumber(range = {0, 20})
+    public float pitchKi = 0.6f;
+    @Configurable(name = "es_areo_sim.flight.pitch_kd") @ConfigNumber(range = {0, 2})
+    public float pitchKd = 0.06f;
+    @Configurable(name = "es_areo_sim.flight.yaw_kp") @ConfigNumber(range = {0, 20})
+    public float yawKp = 3.2f;
+    @Configurable(name = "es_areo_sim.flight.yaw_ki") @ConfigNumber(range = {0, 20})
+    public float yawKi = 0.8f;
+    @Configurable(name = "es_areo_sim.flight.yaw_kd") @ConfigNumber(range = {0, 2})
+    public float yawKd = 0.08f;
+    @Configurable(name = "es_areo_sim.flight.roll_kp") @ConfigNumber(range = {0, 20})
+    public float rollKp = 1.6f;
+    @Configurable(name = "es_areo_sim.flight.roll_ki") @ConfigNumber(range = {0, 20})
+    public float rollKi = 0.4f;
+    @Configurable(name = "es_areo_sim.flight.roll_kd") @ConfigNumber(range = {0, 2})
+    public float rollKd = 0.04f;
+    @Configurable(name = "es_areo_sim.flight.pitch_filter") @ConfigNumber(range = {0, 500})
+    public float pitchFilterMs = 55;
+    @Configurable(name = "es_areo_sim.flight.yaw_filter") @ConfigNumber(range = {0, 500})
+    public float yawFilterMs = 55;
+    @Configurable(name = "es_areo_sim.flight.roll_filter") @ConfigNumber(range = {0, 500})
+    public float rollFilterMs = 120;
+
     @Configurable(name = "es_areo_sim.flight.wheel")
     @ConfigNumber(range = {0.1, 25})
     public float wheelSensitivity = 5;
@@ -104,6 +125,15 @@ public final class FlightComponent extends ESComponent implements Rideable {
     public float canardLimit = 30;
     @Configurable(name = "es_areo_sim.flight.rudder_limit") @ConfigNumber(range = {1, 35})
     public float rudderLimit = 15;
+    @Configurable(name = "es_areo_sim.flight.mouse_pitch_rate") @ConfigNumber(range = {0, 10}) public float mousePitchRate = 0.75f;
+    @Configurable(name = "es_areo_sim.flight.mouse_yaw_rate") @ConfigNumber(range = {0, 10}) public float mouseYawRate = 0.5f;
+    @Configurable(name = "es_areo_sim.flight.mouse_roll_rate") @ConfigNumber(range = {0, 10}) public float mouseRollRate = 1.15f;
+    @Configurable(name = "es_areo_sim.flight.mouse_pitch_gain") @ConfigNumber(range = {0, 20}) public float mousePitchGain = 4.4f;
+    @Configurable(name = "es_areo_sim.flight.mouse_yaw_gain") @ConfigNumber(range = {0, 20}) public float mouseYawGain = 3.2f;
+    @Configurable(name = "es_areo_sim.flight.mouse_roll_gain") @ConfigNumber(range = {0, 20}) public float mouseRollGain = 2.2f;
+    @Configurable(name = "es_areo_sim.flight.keyboard_pitch_rate") @ConfigNumber(range = {0, 10}) public float keyboardPitchRate = 0.75f;
+    @Configurable(name = "es_areo_sim.flight.keyboard_yaw_rate") @ConfigNumber(range = {0, 10}) public float keyboardYawRate = 0.5f;
+    @Configurable(name = "es_areo_sim.flight.keyboard_roll_rate") @ConfigNumber(range = {0, 10}) public float keyboardRollRate = 1.15f;
     @Configurable(name = "es_areo_sim.flight.thrust") @ConfigNumber(range = {0, 100})
     public float thrustAcceleration = 20;
     @Configurable(name = "es_areo_sim.flight.boost") @ConfigNumber(range = {0, 100})
@@ -120,8 +150,16 @@ public final class FlightComponent extends ESComponent implements Rideable {
     public float reach = 2.16f;
 
     public static void register() {
-        ESComponents.register(ESComponentType.of(FlightCameraComponent.TYPE, FlightCameraComponent::new)
-                .displayName("es_areo_sim.flight.camera").category(ESComponentType.RENDERING).disallowMultiple());
+        java.util.Objects.requireNonNull(FlightIntent.TYPE);
+        java.util.Objects.requireNonNull(FlightState.TYPE);
+        ESComponents.register(ESComponentType.of(SeatComponent.TYPE, SeatComponent::new)
+                .displayName("es_areo_sim.flight.seat").category(ESComponentType.MOVEMENT).disallowMultiple());
+        NeoForge.EVENT_BUS.addListener(EntityEvent.Size.class, event -> {
+            var entity = event.getEntity();
+            if (!(entity instanceof com.lowdragmc.entitystudio.runtime.entity.StudioEntity studio) || !entity.isAddedToLevel() || !ID.equals(studio.prefabRef())) return;
+            var shape = ESEntityRuntime.find(entity, BodyShapeComponent.class);
+            if (shape != null) event.setNewSize(event.getNewSize().withEyeHeight(shape.standing().eyeHeight));
+        });
         ESComponents.register(PlayerInputComponent.declare(FlightInputComponent.TYPE, FlightInputComponent::new)
                 .displayName("es_areo_sim.flight.input"));
         ESComponents.register(ESComponentType.of(FlightRig.TYPE, FlightRig::new).displayName("es_areo_sim.flight.rig")
@@ -138,20 +176,15 @@ public final class FlightComponent extends ESComponent implements Rideable {
                     var plane = StudioEntities.spawn(player.serverLevel(), ID, at, rotation,
                             StudioEntities.Options.DEFAULT.withSaved(true), null);
                     if (plane == null) return 0;
-                    return Rideable.of(plane) instanceof FlightComponent flight && flight.board(plane, player) ? 1 : 0;
+                    return Rideable.of(plane) instanceof SeatComponent seat && seat.board(plane, player) ? 1 : 0;
                 })));
         NeoForge.EVENT_BUS.addListener(PlayerInteractEvent.EntityInteract.class, event -> {
             Entity plane = event.getTarget();
-            if (!(Rideable.of(plane) instanceof FlightComponent flight) || event.getEntity().isShiftKeyDown()) return;
-            if (!flight.board(plane, event.getEntity())) return;
+            if (!(Rideable.of(plane) instanceof SeatComponent seat) || event.getEntity().isShiftKeyDown()) return;
+            if (!seat.board(plane, event.getEntity())) return;
             event.setCancellationResult(InteractionResult.sidedSuccess(plane.level().isClientSide()));
             event.setCanceled(true);
         });
-    }
-
-    private boolean board(Entity vehicle, Player rider) {
-        if (rider.isPassenger() || rider.isSpectator() || !canAddPassenger(vehicle, rider)) return false;
-        return vehicle.level().isClientSide() || rider.startRiding(vehicle, true);
     }
 
     @Override
@@ -161,62 +194,55 @@ public final class FlightComponent extends ESComponent implements Rideable {
     public boolean replicatesByDefault() { return true; }
 
     @Override
-    protected void defineState(ESStateSchema.Builder<ESComponent> builder) {
-        super.defineState(builder);
-        builder.as(FlightComponent.class)
-                .vec3f("panels", ESStateField.NET, plane -> plane.panels)
-                .f32("rudder", ESStateField.NET, plane -> plane.rudder, (plane, value) -> plane.rudder = value)
-                .varInt("switches", ESStateField.NET | ESStateField.SAVE, plane -> plane.switches, (plane, value) -> plane.switches = value)
-                .f32("throttle", ESStateField.NET, plane -> plane.throttle, (plane, value) -> plane.throttle = value);
+    protected ModeTable buildModes(ModeTable table) {
+        return table.put(new FlightMode()).starting(FlightMode.ID);
     }
 
     @Override
-    protected void defineRpcs(ESRpcSchema.Builder<ESComponent> builder) {
-        builder.as(FlightComponent.class).server("controls", RpcArgs.of(RpcArgTypes.INT, RpcArgTypes.VEC3),
-                (plane, args, call) -> {
-                    plane.heading.set((Vector3f) args[1]).normalize();
-                    plane.receive((int) args[0]);
-                }, (plane, args, call) -> ((int) args[0] & ~2047) == 0 && plane.hostEntity() != null
-                        && plane.hostEntity().isVehicle() && args[1] instanceof Vector3f vector
-                        && Math.abs(vector.lengthSquared() - 1) < 0.01f)
-                .server("wheel", RpcArgs.of(RpcArgTypes.FLOAT),
-                        (plane, args, call) -> {
-                            plane.throttle = HeadingControl.throttle(plane.throttle, (float) args[0], plane.wheelSensitivity);
-                            plane.timeout = 12;
-                            plane.markStateDirty();
-                        }, (plane, args, call) -> plane.hostEntity() != null && plane.hostEntity().isVehicle()
-                                && Math.abs((float) args[0]) <= 120);
+    protected PhysicsBodyTarget createPhysicsTarget(Entity entity) {
+        return FlightPhysicsTarget.create(this, entity);
     }
 
-    private void receive(int mask) {
-        int toggled = mask & (256 | 512 | 1024);
-        switches ^= toggled;
-        if (toggled != 0) markStateDirty();
-        keys = mask;
-        timeout = 12;
+    @Override
+    public String physicsBodyName() { return RigidBodyComponent.BODY_NAME; }
+
+    @Override
+    protected void onPreSimulationTick(MoveInput input) {
+        super.onPreSimulationTick(input);
+        if (target() instanceof FlightPhysicsTarget physical && physical.isFor(hostEntity())) {
+            env.blackboard.set(FlightMode.ID, physical);
+        } else {
+            env.blackboard.invalidate(FlightMode.ID);
+        }
     }
 
+    @Override
+    protected boolean endedAlike(MoveEnd client, MoveEnd server) {
+        return super.endedAlike(client, server) && Math.abs(MovementUtils.wrapDegrees(client.yaw() - server.yaw())) <= 4;
+    }
+
+    FlightState frame() { return state.block(FlightState.TYPE); }
+
     @ScriptCallable(pure = true)
-    public float throttle() { return throttle; }
+    public float throttle() { return frame().throttle; }
     @ScriptCallable(pure = true)
-    public boolean afterburner() { return throttle > 1; }
+    public boolean afterburner() { return throttle() > 1; }
     float deflection(int index) {
-        return index == 3 ? rudder : panels.get(index);
+        return index == 3 ? frame().rudder : frame().panels.get(index);
     }
     @ScriptCallable(pure = true)
-    public boolean gearUp() { return (switches & 256) != 0; }
+    public boolean gearUp() { return (frame().switches & 256) != 0; }
     @ScriptCallable(pure = true)
-    public boolean canopyOpen() { return (switches & 512) != 0; }
+    public boolean canopyOpen() { return (frame().switches & 512) != 0; }
     @ScriptCallable(pure = true)
-    public boolean braking() { return (switches & 1024) != 0; }
+    public boolean braking() { return (frame().switches & 1024) != 0; }
     @ScriptCallable(pure = true)
     public int speed() { return rigid == null ? 0 : Math.round(rigid.getPhysicsLinearVelocity().length()); }
+    int speedKmh() { return rigid == null ? 0 : Math.round(rigid.getPhysicsLinearVelocity().length() * 3.6f); }
 
-    public void bindAircraft(ESObject seat, ESObject door, RigidBodyComponent body, AerodynamicSurfaceComponent left,
+    public void bindAircraft(RigidBodyComponent body, AerodynamicSurfaceComponent left,
                              AerodynamicSurfaceComponent right, AerodynamicSurfaceComponent foreLeft,
                              AerodynamicSurfaceComponent foreRight, AerodynamicSurfaceComponent fin) {
-        pilot.set(seat);
-        exit.set(door);
         bodyRef.set(body);
         leftRef.set(left);
         rightRef.set(right);
@@ -228,15 +254,16 @@ public final class FlightComponent extends ESComponent implements Rideable {
 
     @Override
     public void onEnable() {
+        super.onEnable();
         resolveAircraft();
     }
 
     private void resolveAircraft() {
         var root = owner().root();
         epoch = root.structureEpoch();
-        seat = pilot.resolve(root);
         gearGroup = landingGear.resolve(root);
         rigid = bodyRef.resolve(root) instanceof RigidBodyComponent body ? body : null;
+        airfoils = root.getComponentsInChildren(AerodynamicSurfaceComponent.class, new ArrayList<>());
         left = panel(leftRef);
         right = panel(rightRef);
         foreLeft = panel(foreLeftRef);
@@ -250,202 +277,158 @@ public final class FlightComponent extends ESComponent implements Rideable {
 
     @Override
     public void onDisable() {
-        tracking = false;
-        renderOffset = Vec3.ZERO;
+        super.onDisable();
+        releaseControls();
+    }
+
+    void releaseControls() {
         control.reset();
-        heading.zero();
-        keys = timeout = 0;
-        throttle = 0;
-    }
-
-    @Override
-    public Boolean canAddPassenger(Entity vehicle, Entity passenger) {
-        return seat != null && passenger instanceof Player && !vehicle.isVehicle();
-    }
-
-    @Override
-    public LivingEntity controllingPassenger(Entity vehicle) {
-        return vehicle.getFirstPassenger() instanceof Player pilot ? pilot : null;
-    }
-
-    @Override
-    public boolean positionRider(Entity vehicle, Entity passenger, Entity.MoveFunction place) {
-        if (seat == null) return false;
-        Vec3 position = seatedFeet(vehicle, passenger, 1f);
-        place.accept(passenger, position.x, position.y, position.z);
-        if (passenger instanceof LivingEntity living) {
-            living.setYBodyRot(Orientation.yawPitchRollOf(riderRotation(vehicle, passenger), new Vector3f()).x);
-        }
-        return true;
-    }
-
-    private Vec3 seatedFeet(Entity vehicle, Entity passenger, float partial) {
-        var hips = passenger.getVehicleAttachmentPoint(vehicle);
-        var up = seat.levelRotation(partial).transform(new Vector3f(0, (float) hips.y, 0));
-        return seat.levelPosition(partial).subtract(hips.x + up.x, up.y, hips.z + up.z);
-    }
-
-    public Vec3 riderRenderOffset(Entity passenger, float partial) {
-        if (seat == null || passenger.getVehicle() == null) return Vec3.ZERO;
-        Vec3 drawn = new Vec3(passenger.xOld, passenger.yOld, passenger.zOld).lerp(passenger.position(), partial);
-        return seatedFeet(passenger.getVehicle(), passenger, partial).add(renderOffset).subtract(drawn);
-    }
-
-    public Vec3 renderOffset() { return renderOffset; }
-
-    @Override
-    public void updateFrame(float seconds) {
-        var body = rigid == null ? null : rigid.currentBody();
-        if (body == null || !body.isValid()) {
-            tracking = false;
-            renderOffset = Vec3.ZERO;
-            return;
-        }
-        body.renderPosition(FrameTime.partialTicks(), frameSample);
-        body.linearVelocity(frameVelocity);
-        if (!tracking || seconds > 0.2f || drawnPosition.distanceSquared(frameSample) > 256) {
-            drawnPosition.set(frameSample);
-            tracking = true;
-        } else if (seconds > 0) {
-            drawnPosition.add(frameVelocity.x * seconds, frameVelocity.y * seconds, frameVelocity.z * seconds);
-            drawnPosition.lerp(frameSample, -Math.expm1(-seconds / 0.08));
-        }
-        renderOffset = new Vec3(drawnPosition.x - frameSample.x, drawnPosition.y - frameSample.y, drawnPosition.z - frameSample.z);
-    }
-
-    @Override
-    public Quaternionf riderRotation(Entity vehicle, Entity passenger) {
-        return (seat == null ? owner() : seat).levelRotation().rotateY((float) Math.PI);
-    }
-
-    @Override
-    public Vec3 dismountLocation(Entity vehicle, LivingEntity passenger) {
-        var door = exit.resolve(owner().root());
-        if (door == null) return null;
-        var anchor = door.levelPosition();
-        var pivot = seat == null ? vehicle.position() : seat.levelPosition();
-        var opposite = new Vec3(2 * pivot.x - anchor.x, anchor.y, 2 * pivot.z - anchor.z);
-        for (var side : new Vec3[]{anchor, opposite}) {
-            for (var pose : passenger.getDismountPoses()) {
-                for (int step = -1; step <= 1; step++) {
-                    var block = BlockPos.containing(side.x, side.y + step, side.z);
-                    double floor = vehicle.level().getBlockFloorHeight(block);
-                    if (!DismountHelper.isBlockFloorValid(floor)) continue;
-                    var feet = new Vec3(side.x, block.getY() + floor, side.z);
-                    if (DismountHelper.canDismountTo(vehicle.level(), passenger, passenger.getLocalBoundsForPose(pose).move(feet))) {
-                        passenger.setPose(pose);
-                        return feet;
-                    }
-                }
-            }
-        }
-        return vehicle.level().noCollision(passenger, passenger.getLocalBoundsForPose(passenger.getPose()).move(anchor)) ? anchor : null;
-    }
-
-    @Override
-    public void passengerRemoved(Entity vehicle, Entity passenger) {
-        var input = owner().getComponent(FlightInputComponent.class);
+        var input = owner() == null ? null : owner().getComponent(FlightInputComponent.class);
         if (input != null) input.resetAim();
-        heading.zero();
-        keys = timeout = 0;
-        throttle = 0;
+        control.save(frame().history);
+        frame().throttle = 0;
         markStateDirty();
     }
 
-    private int axis(int positive, int negative) {
-        return ((keys & positive) != 0 ? 1 : 0) - ((keys & negative) != 0 ? 1 : 0);
-    }
-
     private void applyPanels() {
+        var panels = frame().panels;
         left.setDeflection(panels.x);
         right.setDeflection(panels.y);
         foreLeft.setDeflection(panels.z);
         foreRight.setDeflection(panels.z);
-        fin.setDeflection(rudder);
+        fin.setDeflection(frame().rudder);
     }
 
     @Override
     public void updateTick(float seconds) {
         if (epoch != owner().root().structureEpoch()) resolveAircraft();
-        if (gearGroup != null) gearGroup.setEnabled(!gearUp());
         Entity host = hostEntity();
-        if (host == null || rigid == null || left == null || right == null || foreLeft == null || foreRight == null || fin == null) return;
+        if (host == null) return;
+        host.noPhysics = true;
+        super.updateTick(seconds);
+        if (gearGroup != null) gearGroup.setEnabled(!gearUp());
+        if (!ready()) return;
+        var shape = owner().getComponent(BodyShapeComponent.class);
+        if (shape != null && shape.isActive() && host.getEyeHeight() != shape.standing().eyeHeight) host.refreshDimensions();
         if (host.level().isClientSide()) {
             applyPanels();
             var input = owner().getComponent(FlightInputComponent.class);
             if (input != null && input.isActive() && input.steeredHere()) {
-                input.send(this);
                 FlightKeys.status(this, (Player) host.getControllingPassenger());
             }
-            return;
         }
-        if (timeout > 0) timeout--;
-        if (timeout == 0 || !host.isVehicle()) {
-            heading.zero();
-            keys = 0;
-            if (throttle != 0) {
-                throttle = 0;
-                markStateDirty();
-            }
-        }
+    }
+
+    private boolean ready() {
+        return rigid != null && left != null && right != null && foreLeft != null && foreRight != null && fin != null;
+    }
+
+    boolean prepare(FlightIntent intent, float seconds) {
+        if (!ready()) return false;
         var body = rigid.currentBody();
-        if (body == null || !body.isValid()) return;
+        if (body == null || !body.isValid()) return false;
+        var frame = frame();
+        control.restore(frame.history);
+        boolean piloted = hostEntity().getControllingPassenger() != null;
+        if (piloted && intent != null) {
+            frame.switches = intent.keys & 1792;
+            frame.throttle = intent.throttle;
+        } else if (!piloted) {
+            frame.throttle = 0;
+        }
+        var heading = piloted && intent != null ? intent.heading : new Vector3f();
+        int keys = piloted && intent != null ? intent.keys : 0;
+        var panels = frame.panels;
         var rotation = body.rotation(new Quaternionf());
         var velocity = rotation.transformInverse(body.linearVelocity(new Vector3f()));
         var rates = rotation.transformInverse(body.angularVelocity(new Vector3f()));
         boolean ground = false;
         if (!gearUp()) {
             var origin = body.position(new Vector3d());
-            ground = suspension(origin, rotation, 0, struts.z);
-            ground |= suspension(origin, rotation, -struts.x, struts.y);
-            ground |= suspension(origin, rotation, struts.x, struts.y);
+            ground = suspension(null, origin, rotation, 0, struts.z)
+                    || suspension(null, origin, rotation, -struts.x, struts.y)
+                    || suspension(null, origin, rotation, struts.x, struts.y);
         }
         float speed = Math.max(0, -velocity.z);
-        float authority = Math.min(1, speed / 16);
-        var demand = heading.lengthSquared() > 0
-                ? HeadingControl.steer(rotation.transformInverse(heading, new Vector3f()), rates,
-                        Math.clamp(boundary, 0f, 80f), Math.clamp(lead, 1f, 90f), ground)
-                : new HeadingControl.Demand(0, 0, 0);
+        float authority = ground && speed < 0.5f ? 0 : Math.min(1, speed / 16);
         float limit = control.authority(rotation, velocity, seconds, Math.max(5, alphaLimit), Math.clamp(loadLimit, 2f, 20f), gravity);
-        float pitch = ((keys & 12) != 0 ? axis(4, 8) : demand.pitch()) * limit;
-        float bank = ((keys & 48) != 0 ? axis(16, 32) : demand.roll()) * limit;
-        float turn = ((keys & 192) != 0 ? axis(64, 128) : demand.yaw()) * limit;
+        var mouse = heading.lengthSquared() > 0
+                ? HeadingControl.steer(rotation.transformInverse(heading, new Vector3f()), this, ground)
+                : HeadingControl.TargetRates.ZERO;
+        var surfaces = new HeadingControl.Surfaces(0, 0, 0);
+        if (piloted && authority > 0) {
+            var target = mouse.command(keys, this, limit);
+            float pressure = 0.5f * AerodynamicSurfaceComponent.airDensity((body.position(new Vector3d()).y - level().getSeaLevel()) * foreLeft.altitudeScale) * speed * speed;
+            surfaces = control.track(target, rates, seconds, this, pressure);
+        } else {
+            control.resetRates();
+        }
         float trim = Math.clamp(36 * 36 / Math.max(1, speed * speed), 0.12f, 1f) * authority;
         float wingTrim = 1.5f * trim;
         float foreTrim = 4f * trim;
         float step = Math.clamp(slewRate, 1f, 360f) * seconds;
-        float previousRudder = rudder;
-        var previous = new Vector3f(panels);
-        panels.set(HeadingControl.slew(panels.x, wingTrim - bank * wingLimit, wingLimit + 7, step),
-                HeadingControl.slew(panels.y, wingTrim + bank * wingLimit, wingLimit + 7, step),
-                HeadingControl.slew(panels.z, foreTrim + pitch * canardLimit, Math.min(45, canardLimit + 12), step));
-        rudder = HeadingControl.slew(rudder, -turn * rudderLimit, rudderLimit, step);
+        panels.set(HeadingControl.slew(panels.x, wingTrim - surfaces.roll() * wingLimit, wingLimit + 7, step),
+                HeadingControl.slew(panels.y, wingTrim + surfaces.roll() * wingLimit, wingLimit + 7, step),
+                HeadingControl.slew(panels.z, foreTrim + surfaces.pitch() * canardLimit, Math.min(45, canardLimit + 12), step));
+        frame.rudder = HeadingControl.slew(frame.rudder, -surfaces.yaw() * rudderLimit, rudderLimit, step);
         applyPanels();
-        if (!panels.equals(previous) || rudder != previousRudder) markStateDirty();
-        pitch = Math.clamp((panels.z - foreTrim) / Math.max(1, canardLimit), -1f, 1f);
-        bank = (panels.y - panels.x) / (2 * Math.max(1, wingLimit));
-        turn = -rudder / Math.max(1, rudderLimit);
-        float drag = 0.003f + (gearUp() ? 0 : 0.002f) + (braking() ? 0.009f : 0);
+        float gearStep = seconds / GEAR_TRAVEL_SECONDS;
+        frame.extension += Math.clamp((gearUp() ? 0 : 1) - frame.extension, -gearStep, gearStep);
+        control.save(frame.history);
+        return true;
+    }
+
+    void applyForces(Body body, boolean firstStep) {
+        var frame = frame();
+        var panels = frame.panels;
+        float throttle = frame.throttle;
+        var rotation = body.rotation(new Quaternionf());
+        var velocity = rotation.transformInverse(body.linearVelocity(new Vector3f()));
+        var rates = rotation.transformInverse(body.angularVelocity(new Vector3f()));
+        boolean ground = false;
+        if (!gearUp()) {
+            var origin = body.position(new Vector3d());
+            ground = suspension(body, origin, rotation, 0, struts.z);
+            ground |= suspension(body, origin, rotation, -struts.x, struts.y);
+            ground |= suspension(body, origin, rotation, struts.x, struts.y);
+        }
+        float speed = Math.max(0, -velocity.z);
+        float authority = ground && speed < 0.5f ? 0 : Math.min(1, speed / 16);
+        float foreTrim = 4f * Math.clamp(36 * 36 / Math.max(1, speed * speed), 0.12f, 1f) * authority;
+        float pitch = Math.clamp((panels.z - foreTrim) / Math.max(1, canardLimit), -1f, 1f);
+        float bank = (panels.y - panels.x) / (2 * Math.max(1, wingLimit));
+        float turn = -frame.rudder / Math.max(1, rudderLimit);
+        float drag = 0.003f + 0.002f * frame.extension + (braking() ? 0.009f : 0);
         float thrust = thrustAcceleration * Math.min(1, throttle) + boostAcceleration * 10 * Math.max(0, throttle - 1);
         var acceleration = new Vector3f(-velocity.x * 1.8f, 0, -thrust - velocity.z * velocity.length() * drag);
         if (ground && (braking() || throttle == 0)) acceleration.z -= Math.clamp(velocity.z * 8, -9f, 9f);
-        rigid.addForce(acceleration.rotate(rotation).add(0, -gravity, 0), true);
-        var torque = new Vector3f(pitch * 2.6f * authority, turn * 1.8f, bank * 4 * authority).fma(-3.5f, rates);
-        rigid.addTorqueInRadians(torque.rotate(rotation), true);
+        acceleration.rotate(rotation).add(0, -gravity, 0).mul(body.mass());
+        body.applyForceToCenter(acceleration.x, acceleration.y, acceleration.z);
+        var torque = new Vector3f(pitch * 2.6f, turn * 1.8f, bank * 4).mul(authority).fma(-3.5f, rates);
+        var inertia = body.massData(mass).inertia;
+        torque.set(inertia.m00 * torque.x + inertia.m01 * torque.y + inertia.m02 * torque.z,
+                inertia.m01 * torque.x + inertia.m11 * torque.y + inertia.m12 * torque.z,
+                inertia.m02 * torque.x + inertia.m12 * torque.y + inertia.m22 * torque.z).rotate(rotation);
+        body.applyTorque(torque.x, torque.y, torque.z);
+        if (!firstStep) return;
+        for (var surface : airfoils) {
+            if (surface.isActive() && surface.isTickEnabled() && surface.resolveHolder() == rigid) surface.applySurface(rigid.owner(), body);
+        }
     }
 
-    private boolean suspension(Vector3d origin, Quaternionf rotation, float lateral, float aft) {
+    private boolean suspension(Body body, Vector3d origin, Quaternionf rotation, float lateral, float aft) {
         var offset = rotation.transform(new Vector3f(lateral, strutHeight, aft));
         var up = rotation.transformUnitPositiveY(new Vector3f());
         var start = new Vec3(origin.x + offset.x, origin.y + offset.y, origin.z + offset.z);
         var end = start.add(-reach * up.x, -reach * up.y, -reach * up.z);
         var hit = level().clip(new ClipContext(start, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, hostEntity()));
         if (hit.getType() != HitResult.Type.BLOCK) return false;
+        if (body == null) return true;
         var point = new Vector3d(start.x, start.y, start.z);
         float compression = reach - (float) start.distanceTo(hit.getLocation());
-        float vertical = rigid.getPhysicsLinearVelocityAtPoint(point).dot(up);
-        float force = Math.clamp(compression * spring - vertical * damper, 0f, 22f) * rigid.getMass();
-        rigid.addForceAtLocation(up.mul(force), point);
+        float vertical = body.pointVelocity(point.x, point.y, point.z, new Vector3f()).dot(up);
+        float force = Math.clamp(compression * spring - vertical * damper, 0f, 22f) * body.mass();
+        body.applyForce(up.x * force, up.y * force, up.z * force, point.x, point.y, point.z);
         return true;
     }
 }

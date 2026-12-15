@@ -28,13 +28,13 @@ public final class AerodynamicSurfaceGizmo implements IComponentGizmo<Aerodynami
 
     @Override
     public void draw(AerodynamicSurfaceComponent surface, ESObject owner, GizmoContext context) {
-        var scale = owner.transform().localToWorld().getScale(new Vector3f());
+        var scale = surface.surfaceScale();
         if (!scale.isFinite() || Math.min(scale.x, Math.min(scale.y, scale.z)) < 1e-6f) return;
         var matrix = new Matrix4f(context.poseStack().last().pose())
                 .scale(1 / scale.x, 1 / scale.y, 1 / scale.z)
                 .rotateX((float) -Math.toRadians(surface.incidence + surface.getDeflection()));
-        float halfSpan = surface.span / 2;
-        float halfChord = surface.chord / 2;
+        float halfSpan = surface.span * scale.x / 2;
+        float halfChord = surface.chord * scale.z / 2;
         int color = context.selected() ? 0xFFFF65BC : 0xFF42DCDC;
         var lines = context.lines();
         for (int side = -1; side <= 1; side += 2) {

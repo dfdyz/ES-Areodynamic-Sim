@@ -101,7 +101,8 @@ final class AerodynamicEnvelopePlot extends UIElement {
     }
 
     private void updateRange() {
-        var parameters = new Parameters(surface.span, surface.chord, surface.stallAngle, surface.liftGain, surface.baseDrag);
+        var scale = surface.surfaceScale();
+        var parameters = new Parameters(surface.span * scale.x, surface.chord * scale.z, surface.stallAngle, surface.liftGain, surface.baseDrag);
         float speed = (float) airspeed.getAsDouble();
         boolean changed = !parameters.equals(sampled);
         if (!changed && speed == sampledSpeed) return;

@@ -5,7 +5,7 @@
   "mixins": [
     "AircraftVehicleMixin"
   ],
-  "client": ["WheelAxisMixin", "WheelCatalogueMixin", "FlightSeatMixin"],
+  "client": ["WheelAxisMixin", "WheelCatalogueMixin"],
   "injectors": {
     "defaultRequire": 1
   },

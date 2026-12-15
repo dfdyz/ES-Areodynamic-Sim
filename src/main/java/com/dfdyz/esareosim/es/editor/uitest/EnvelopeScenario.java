@@ -1,6 +1,7 @@
 package com.dfdyz.esareosim.es.editor.uitest;
 
 import com.dfdyz.esareosim.es.component.AerodynamicSurfaceComponent;
+import com.lowdragmc.entitystudio.runtime.prefab.ESObject;
 import com.lowdragmc.lowdraglib2.configurator.ui.ConfiguratorGroup;
 import com.lowdragmc.lowdraglib2.gui.ui.ModularUI;
 import com.lowdragmc.lowdraglib2.gui.ui.UI;
@@ -45,6 +46,16 @@ public final class EnvelopeScenario implements UIScenario {
                     var low = surface.sampleLoads(0.1, 70, 0, 1.225f);
                     var high = surface.sampleLoads(0.1, 140, 0, 1.225f);
                     return low.lift() > 0 && low.drag() > 0 && high.lift() == 4 * low.lift() && high.drag() == 4 * low.drag();
+                })
+                .check("root scaling changes aerodynamic area once", context -> {
+                    var aircraft = new ESObject("Aircraft");
+                    var wing = new ESObject("Wing");
+                    aircraft.addChild(wing);
+                    var panel = wing.addComponent(new AerodynamicSurfaceComponent());
+                    var original = panel.sampleLoads(0.1, 70, 0, 1.225f);
+                    aircraft.transform().localScale(2, 2, 2);
+                    var enlarged = panel.sampleLoads(0.1, 70, 0, 1.225f);
+                    return enlarged.lift() == 4 * original.lift() && enlarged.drag() == 4 * original.drag();
                 })
                 .screenshot("inspector")
                 .click(INLINE).frames(3)

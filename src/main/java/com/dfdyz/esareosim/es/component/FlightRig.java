@@ -8,6 +8,8 @@ import com.lowdragmc.entitystudio.core.skeleton.Skeleton;
 import com.lowdragmc.entitystudio.core.skeleton.BoneName;
 import com.lowdragmc.lowdraglib2.configurator.annotation.Configurable;
 import com.lowdragmc.entitystudio.runtime.prefab.*;
+import com.lowdragmc.entitystudio.runtime.fx.FxPlayer;
+import com.lowdragmc.entitystudio.runtime.fx.FxHandle;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
@@ -44,6 +46,12 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
     private final int[] joints = new int[7];
     private final Vector3f[] axes = new Vector3f[7];
     private final float[] deflections = new float[4];
+    private transient float appliedRudder;
+    private transient FxPlayer burner, plume;
+    private transient FxHandle lastBurner, lastPlume;
+    private transient float lastThrottle = Float.NaN;
+
+    public float appliedRudder() { return appliedRudder; }
     private final float[] previous = new float[4];
     private final float[] current = new float[4];
     private transient boolean sampled;
@@ -71,6 +79,10 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
             epoch = root.structureEpoch();
             animation = player;
             flight = plane;
+            var inside = root.findByName("burner");
+            var outside = root.findByName("afterburner");
+            burner = inside == null ? null : inside.getComponent(FxPlayer.class);
+            plume = outside == null ? null : outside.getComponent(FxPlayer.class);
             var refs = new AssetRef[]{canopy, nozzle, brake, gear};
             for (int index = 0; index < refs.length; index++) {
                 clips[index] = tree().assets().get(ESAssetKinds.CLIP, refs[index].ref());
@@ -80,6 +92,53 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
             animation.addRigLayer(this);
         }
         advance(flight, seconds);
+        playback(burner, flight.throttle() >= 0.8f);
+        playback(plume, flight.afterburner());
+        var inside = burner == null ? null : burner.instance();
+        var outside = plume == null ? null : plume.instance();
+        if (inside != lastBurner || outside != lastPlume || flight.throttle() != lastThrottle) {
+            lastBurner = inside;
+            lastPlume = outside;
+            lastThrottle = flight.throttle();
+            if (inside != null || outside != null) Exhaust.update(inside, outside, lastThrottle);
+        }
+    }
+
+    private static final class Exhaust {
+        static void update(FxHandle inside, FxHandle outside, float throttle) {
+            float boost = Math.clamp((throttle - 1) * 10, 0f, 1f);
+            var color = new org.joml.Vector4f(1, 1, 1, 0.16f + 0.29f * Math.clamp((throttle - 0.8f) * 5, 0f, 1f));
+            if (inside instanceof com.lowdragmc.entitystudio.client.fx.PhotonFxInstance glow) {
+                for (int index = 0; index < 2; index++) {
+                    if (glow.object("glow" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter emitter) {
+                        emitter.setRGBAColor(color);
+                    }
+                }
+            }
+            if (outside instanceof com.lowdragmc.entitystudio.client.fx.PhotonFxInstance flame) {
+                color.w = 0.75f + 0.15f * boost;
+                for (int index = 0; index < 3; index++) {
+                    if (flame.object("chamber" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter emitter) {
+                        emitter.setRGBAColor(color);
+                    }
+                }
+                float length = 0.55f + 1.865f * boost;
+                for (int index = 0; index < 24; index++) {
+                    if (flame.object("plume" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter emitter) {
+                        float progress = index / 23f;
+                        emitter.transform().localPosition(new Vector3f(0, 0, length * progress));
+                        color.w = (0.12f + 0.055f * boost) * (1 - 0.78f * progress);
+                        emitter.setRGBAColor(color);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void playback(FxPlayer player, boolean enabled) {
+        if (player == null || player.isPlaying() == enabled) return;
+        if (enabled) player.play();
+        else player.stop(true);
     }
 
     @Override
@@ -104,7 +163,7 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
             if (clips[index] == null || clips[index].duration() <= 0) continue;
             float target = switch (index) {
                 case 0 -> plane.canopyOpen() ? 1 : 0;
-                case 1 -> plane.throttle() / 1.1f;
+                case 1 -> plane.afterburner() ? 1 : 0;
                 case 2 -> plane.braking() ? 1 : 0;
                 default -> plane.gearUp() ? 1 : 0;
             };
@@ -137,6 +196,7 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
             if (joint < 0) continue;
             pose.getRotation(joint, turn).rotateAxis((float) Math.toRadians(deflections[index / 2]), axes[index]);
             pose.setRotation(joint, turn.x, turn.y, turn.z, turn.w);
+            if (index == 6) appliedRudder = deflections[3];
         }
         bound = skeleton;
     }
@@ -144,6 +204,11 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
     private void detach() {
         if (animation != null) animation.removeRigLayer(this);
         animation = null;
+        playback(burner, false);
+        playback(plume, false);
+        burner = plume = null;
+        lastBurner = lastPlume = null;
+        lastThrottle = Float.NaN;
         flight = null;
         sampled = false;
         bound = null;
