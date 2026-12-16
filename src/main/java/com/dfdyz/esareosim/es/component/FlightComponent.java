@@ -74,6 +74,10 @@ public final class FlightComponent extends MovementComponent {
     @ConfigNumber(range = {0, 80})
     public float boundary = 10;
 
+    @Configurable(name = "es_areo_sim.flight.auto_level_threshold")
+    @ConfigNumber(range = {0, 30})
+    public float autoLevelThreshold = 3;
+
     @Configurable(name = "es_areo_sim.flight.lead")
     @ConfigNumber(range = {1, 90})
     public float lead = 35;
@@ -277,19 +281,13 @@ public final class FlightComponent extends MovementComponent {
         return ref.resolve(owner().root()) instanceof AerodynamicSurfaceComponent surface ? surface : null;
     }
 
-    @Override
-    public void onDisable() {
-        super.onDisable();
-        releaseControls();
-    }
-
     void releaseControls() {
         control.reset();
-        var input = owner() == null ? null : owner().getComponent(FlightInputComponent.class);
-        if (input != null) input.resetAim();
-        control.save(frame().history);
-        frame().throttle = 0;
-        frame().switches &= ~FlightIntent.WHEEL_BRAKE;
+        var frame = frame();
+        control.save(frame.history);
+        frame.throttle = 0;
+        frame.commandedThrottle = 0;
+        frame.switches &= FlightIntent.SWITCHES;
         markStateDirty();
     }
 
@@ -339,10 +337,13 @@ public final class FlightComponent extends MovementComponent {
         if (body == null || !body.isValid()) return false;
         var frame = frame();
         control.restore(frame.history);
-        boolean piloted = hostEntity().getControllingPassenger() != null;
+        var seat = owner().getComponentInChildren(SeatComponent.class);
+        boolean piloted = seat != null && seat.session != 0 && hostEntity().getControllingPassenger() != null;
+        if (intent != null && (!piloted || intent.session != seat.session)) intent = null;
         if (piloted && intent != null) {
             frame.switches = intent.keys & FlightIntent.SWITCHES;
             frame.throttle = intent.throttle;
+            frame.commandedThrottle = frame.throttle;
         } else if (!piloted) {
             frame.throttle = 0;
         }
@@ -373,6 +374,11 @@ public final class FlightComponent extends MovementComponent {
         var surfaces = new HeadingControl.Surfaces(0, 0, 0);
         if (piloted && authority > 0) {
             var target = mouse.command(keys, this, limit);
+            if ((keys & 48) == 0 && autoLevelThreshold > 0 && heading.lengthSquared() > 0
+                    && rotation.transform(new Vector3f(0, 0, -1)).angle(heading) <= Math.toRadians(autoLevelThreshold)) {
+                float rate = HeadingControl.horizonRollRate(rotation, mouseRollRate) * limit;
+                target = new HeadingControl.TargetRates(target.pitch(), target.yaw(), rate);
+            }
             float pressure = 0.5f * AerodynamicSurfaceComponent.airDensity((body.position(new Vector3d()).y - level().getSeaLevel()) * foreLeft.altitudeScale) * speed * speed;
             surfaces = control.track(target, rates, seconds, this, pressure);
         } else {
@@ -419,7 +425,7 @@ public final class FlightComponent extends MovementComponent {
         if (ground && wheelBraking()) acceleration.z -= Math.clamp(velocity.z * 8, -9f, 9f);
         acceleration.rotate(rotation).add(0, -gravity, 0).mul(body.mass());
         body.applyForceToCenter(acceleration.x, acceleration.y, acceleration.z);
-        var torque = new Vector3f(pitch * 2.6f, turn * 1.8f, bank * 4).mul(authority).fma(-3.5f, rates);
+        var torque = new Vector3f(pitch * 2.6f, turn * 2f, bank * 4).mul(authority).fma(-3.5f, rates);
         var inertia = body.massData(mass).inertia;
         torque.set(inertia.m00 * torque.x + inertia.m01 * torque.y + inertia.m02 * torque.z,
                 inertia.m01 * torque.x + inertia.m11 * torque.y + inertia.m12 * torque.z,

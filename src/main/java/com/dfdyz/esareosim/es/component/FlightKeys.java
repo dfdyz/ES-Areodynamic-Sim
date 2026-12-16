@@ -27,15 +27,16 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.*;
 import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
+import org.joml.Vector2f;
 import org.joml.Vector3f;
+import org.joml.Quaternionfc;
 import org.joml.Quaternionf;
 import org.lwjgl.glfw.GLFW;
 
 @EventBusSubscriber(modid = "es_areo_sim", value = Dist.CLIENT)
 public final class FlightKeys {
-    private static final SDFRectTexture HEADING_LINE = SDFRectTexture.of(0xff8dffcc).setRadius(0.5f);
-    private static final SDFRectTexture TARGET_RING = SDFRectTexture.of(0).setRadius(7.5f).setStroke(1).setBorderColor(0xffffdc42);
-    private static final SDFRectTexture TARGET_DOT = SDFRectTexture.of(0xffffdc42).setRadius(0.6f);
+    private static final SDFRectTexture HEADING_RING = SDFRectTexture.of(0).setRadius(3.5f).setStroke(1).setBorderColor(0xffffffff);
+    private static final SDFRectTexture TARGET_RING = SDFRectTexture.of(0).setRadius(4.2f).setStroke(1).setBorderColor(0xffffffff);
     private static FlightComponent active;
     private static CameraType previousCamera;
     private static double fov = 70;
@@ -197,6 +198,17 @@ public final class FlightKeys {
         if (event.usedConfiguredFov()) fov = event.getFOV();
     }
 
+    public static Vector2f projectDirection(Vector3f direction, Quaternionfc cameraRotation, double fov, float width, float height) {
+        cameraRotation.transformInverse(direction);
+        float halfWidth = width * 0.5f;
+        float halfHeight = height * 0.5f;
+        double focal = halfHeight / Math.tan(Math.toRadians(fov * 0.5));
+        double scale = focal / Math.max(0.001f, -direction.z);
+        scale = Math.min(scale, Math.min((halfWidth - 5) / Math.max(0.001f, Math.abs(direction.x)),
+                (halfHeight - 5) / Math.max(0.001f, Math.abs(direction.y))));
+        return new Vector2f((float) (halfWidth + direction.x * scale), (float) (halfHeight - direction.y * scale));
+    }
+
     @SubscribeEvent
     public static void indicator(RenderGuiLayerEvent.Pre event) {
         if (!event.getName().equals(VanillaGuiLayers.CROSSHAIR)) return;
@@ -208,27 +220,14 @@ public final class FlightKeys {
         event.setCanceled(true);
         var camera = minecraft.gameRenderer.getMainCamera();
         var graphics = event.getGuiGraphics();
-        var window = minecraft.getWindow();
-        double halfWidth = window.getWidth() / (2 * window.getGuiScale());
-        double halfHeight = window.getHeight() / (2 * window.getGuiScale());
-        double focal = halfHeight / Math.tan(Math.toRadians(fov * 0.5));
-        for (int index = 0; index < 2; index++) {
-            var direction = index == 0 ? plane.owner().levelRotation(FrameTime.partialTicks()).transform(new Vector3f(0, 0, -1)) : input.target();
-            camera.rotation().transformInverse(direction);
-            double scale = focal / Math.max(0.001f, -direction.z);
-            scale = Math.min(scale, Math.min((halfWidth - 12) / Math.max(0.001f, Math.abs(direction.x)),
-                    (halfHeight - 12) / Math.max(0.001f, Math.abs(direction.y))));
-            float centerX = (float) (halfWidth + direction.x * scale);
-            float centerY = (float) (halfHeight - direction.y * scale);
-            if (index == 0) {
-                HEADING_LINE.draw(graphics, 0, 0, centerX - 11.5f, centerY - 0.5f, 8, 1, 0);
-                HEADING_LINE.draw(graphics, 0, 0, centerX + 3.5f, centerY - 0.5f, 8, 1, 0);
-                HEADING_LINE.draw(graphics, 0, 0, centerX - 0.5f, centerY - 5.5f, 1, 7, 0);
-            } else {
-                TARGET_RING.draw(graphics, 0, 0, centerX - 7.5f, centerY - 7.5f, 15, 15, 0);
-                TARGET_DOT.draw(graphics, 0, 0, centerX - 0.6f, centerY - 0.6f, 1.2f, 1.2f, 0);
-            }
-        }
+        float partial = FrameTime.partialTicks();
+        float width = graphics.guiWidth();
+        float height = graphics.guiHeight();
+        var current = projectDirection(plane.owner().levelRotation(partial).transform(new Vector3f(0, 0, -1)),
+                camera.rotation(), fov, width, height);
+        var target = projectDirection(input.target(), camera.rotation(), fov, width, height);
+        HEADING_RING.draw(graphics, 0, 0, current.x - 3.5f, current.y - 3.5f, 7, 7, 0);
+        TARGET_RING.draw(graphics, 0, 0, target.x - 4.2f, target.y - 4.2f, 8.4f, 8.4f, 0);
     }
 
     @SubscribeEvent

@@ -14,8 +14,12 @@ final class FlightState implements MoveStateBlock {
             ESStateSchema.<FlightState>builder()
                     .vec3f("panels", WATCHED, frame -> frame.panels)
                     .f32("rudder", WATCHED, frame -> frame.rudder, (frame, value) -> frame.rudder = value)
-                    .f32("throttle", WATCHED, frame -> frame.throttle, (frame, value) -> frame.throttle = value)
-                    .varInt("switches", WATCHED, frame -> frame.switches, (frame, value) -> frame.switches = value)
+                    .f32("actualThrottle", ESStateField.NET, frame -> frame.throttle, (frame, value) -> frame.throttle = value)
+                    .varInt("liveSwitches", ESStateField.NET, frame -> frame.switches, (frame, value) -> frame.switches = value)
+                    .f32("throttle", ESStateField.SAVE, frame -> frame.commandedThrottle,
+                            (frame, value) -> frame.commandedThrottle = Math.clamp(Float.isFinite(value) ? value : 0, 0, 1.1f))
+                    .varInt("switches", ESStateField.SAVE, frame -> frame.switches & FlightIntent.SWITCHES,
+                            (frame, value) -> frame.switches = (frame.switches & ~FlightIntent.SWITCHES) | (value & FlightIntent.SWITCHES))
                     .f32("extension", ESStateField.SAVE, frame -> frame.extension, (frame, value) -> frame.extension = value)
                     .custom("controller", ESStateField.SAVE, (frame, out) -> {
                         for (float value : frame.history) out.f32(value);
@@ -24,7 +28,7 @@ final class FlightState implements MoveStateBlock {
                     }).build());
     final Vector3f panels = new Vector3f();
     final float[] history = new float[HeadingControl.HISTORY_SIZE];
-    float rudder, throttle;
+    float rudder, throttle, commandedThrottle;
     float extension = 1;
     int switches;
 
@@ -33,6 +37,7 @@ final class FlightState implements MoveStateBlock {
         panels.set(frame.panels);
         rudder = frame.rudder;
         throttle = frame.throttle;
+        commandedThrottle = frame.commandedThrottle;
         extension = frame.extension;
         switches = frame.switches;
         System.arraycopy(frame.history, 0, history, 0, history.length);
@@ -40,13 +45,14 @@ final class FlightState implements MoveStateBlock {
 
     public boolean matches(MoveStateBlock other) {
         return other instanceof FlightState frame && panels.equals(frame.panels) && rudder == frame.rudder
-                && throttle == frame.throttle && switches == frame.switches && extension == frame.extension
+                && throttle == frame.throttle && switches == frame.switches && commandedThrottle == frame.commandedThrottle
+                && extension == frame.extension
                 && Arrays.equals(history, frame.history);
     }
 
     public void reset() {
         panels.zero();
-        rudder = throttle = 0;
+        rudder = throttle = commandedThrottle = 0;
         switches = 0;
         extension = 1;
         Arrays.fill(history, 0);

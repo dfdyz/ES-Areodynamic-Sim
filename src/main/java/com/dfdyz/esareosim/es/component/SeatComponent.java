@@ -29,6 +29,10 @@ public final class SeatComponent extends ESComponent implements Rideable {
     private transient int lastOccupant = EMPTY;
     private transient int heard = EMPTY;
     private transient float lastYaw = Float.NaN;
+    private transient boolean ticked;
+    int session;
+    float initialThrottle;
+    int initialSwitches;
 
     @Override
     public String type() { return TYPE; }
@@ -40,7 +44,24 @@ public final class SeatComponent extends ESComponent implements Rideable {
     protected void defineState(ESStateSchema.Builder<ESComponent> builder) {
         super.defineState(builder);
         builder.as(SeatComponent.class).varInt("occupant", ESStateField.NET, seat -> seat.occupant + 1,
-                (seat, value) -> seat.setOccupant(seat.heard = value - 1));
+                (seat, value) -> seat.setOccupant(seat.heard = value - 1))
+                .varInt("session", ESStateField.NET, seat -> seat.session, (seat, value) -> seat.session = value)
+                .f32("initialThrottle", ESStateField.NET, seat -> seat.initialThrottle, (seat, value) -> seat.initialThrottle = value)
+                .varInt("initialSwitches", ESStateField.NET, seat -> seat.initialSwitches, (seat, value) -> seat.initialSwitches = value);
+    }
+
+    @Override
+    public void updateTick(float seconds) {
+        if (level() == null || level().isClientSide()) return;
+        if (ticked && occupant != EMPTY && session == 0) {
+            var flight = owner().root().getComponent(FlightComponent.class);
+            if (flight == null) return;
+            initialThrottle = flight.frame().commandedThrottle;
+            initialSwitches = flight.frame().switches & FlightIntent.SWITCHES;
+            session = java.util.concurrent.ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE);
+            markStateDirty();
+        }
+        ticked = true;
     }
 
     public int occupantId() { return occupant; }
@@ -49,6 +70,7 @@ public final class SeatComponent extends ESComponent implements Rideable {
         if (occupant == rider) return;
         lastOccupant = rider == EMPTY ? occupant : EMPTY;
         occupant = rider;
+        if (rider == EMPTY) session = 0;
         lastYaw = Float.NaN;
         markStateDirty();
     }
@@ -73,7 +95,7 @@ public final class SeatComponent extends ESComponent implements Rideable {
         if (occupant != passenger.getId() || vehicle.level().isClientSide && heard == occupant) return;
         setOccupant(EMPTY);
         var flight = owner().root().getComponent(FlightComponent.class);
-        if (flight != null) flight.releaseControls();
+        if (flight != null && !vehicle.level().isClientSide()) flight.releaseControls();
     }
 
     @Override

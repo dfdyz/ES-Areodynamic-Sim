@@ -41,6 +41,7 @@
   "es_areo_sim.flight.sensitivity": "Mouse sensitivity (deg/unit)",
   "es_areo_sim.flight.hud": "Show heading indicator",
   "es_areo_sim.flight.boundary": "Roll sector depression (deg)",
+  "es_areo_sim.flight.auto_level_threshold": "Auto-level heading threshold (deg)",
   "es_areo_sim.flight.lead": "Pitch entry roll error (deg)",
   "es_areo_sim.flight.alpha": "Angle of attack limit (deg)",
   "es_areo_sim.flight.load": "Normal load limit (g)",

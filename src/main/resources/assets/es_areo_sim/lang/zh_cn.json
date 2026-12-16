@@ -41,6 +41,7 @@
   "es_areo_sim.flight.sensitivity": "鼠标灵敏度（度/单位）",
   "es_areo_sim.flight.hud": "显示航向指示器",
   "es_areo_sim.flight.boundary": "滚转分界线下倾角（°）",
+  "es_areo_sim.flight.auto_level_threshold": "自动改平航向阈值（°）",
   "es_areo_sim.flight.lead": "自动俯仰介入阈值（°）",
   "es_areo_sim.flight.alpha": "攻角限制（°）",
   "es_areo_sim.flight.load": "法向过载限制（g）",

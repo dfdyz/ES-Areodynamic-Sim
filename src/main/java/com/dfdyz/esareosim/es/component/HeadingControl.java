@@ -5,7 +5,7 @@ import org.joml.Vector3f;
 
 public final class HeadingControl {
     private static final float PITCH_REFERENCE_PRESSURE_PA = 1050f;
-    private static final float ROLL_REFERENCE_PRESSURE_PA = 2100f;
+    private static final float ROLL_REFERENCE_PRESSURE_PA = 1450f;
     private static final float ROLL_TRIM_PER_RADIAN_PER_SECOND = 0.6f;
     private final Vector3f previousVelocity = new Vector3f();
     private boolean sampled;
@@ -138,6 +138,12 @@ public final class HeadingControl {
 
     public static float slew(float current, float target, float travel, float step) {
         return current + Math.clamp(Math.clamp(target, -travel, travel) - current, -step, step);
+    }
+
+    public static float horizonRollRate(Quaternionf orientation, float maximumRate) {
+        var up = orientation.transformInverse(new Vector3f(0, 1, 0));
+        if (up.x * up.x + up.y * up.y < 1e-6f) return 0;
+        return Math.clamp(-4f * (float) Math.atan2(up.x, up.y), -maximumRate, maximumRate);
     }
 
     public static TargetRates steer(Vector3f local, FlightComponent config, boolean ground) {

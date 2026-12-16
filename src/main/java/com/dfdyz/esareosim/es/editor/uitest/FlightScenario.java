@@ -3,6 +3,7 @@ package com.dfdyz.esareosim.es.editor.uitest;
 import com.dfdyz.esareosim.ESAerodynamicsSim;
 import com.dfdyz.esareosim.es.component.FlightComponent;
 import com.dfdyz.esareosim.es.component.FlightInputComponent;
+import com.dfdyz.esareosim.es.component.FlightKeys;
 import com.lowdragmc.entitystudio.runtime.camera.CameraAnchor;
 import com.dfdyz.esareosim.es.component.FlightRig;
 import com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter;
@@ -35,6 +36,8 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.phys.AABB;
 import com.lowdragmc.entitystudio.runtime.entity.ESEntityRuntime;
+import com.lowdragmc.entitystudio.runtime.entity.ESStateSync;
+import java.util.List;
 import com.lowdragmc.entitystudio.runtime.input.KeySpec;
 import com.lowdragmc.entitystudio.runtime.physics.RigidBodyComponent;
 import com.lowdragmc.entitystudio.runtime.prefab.*;
@@ -141,6 +144,10 @@ public final class FlightScenario implements UIScenario {
                 riderFrames++;
             };
             boolean detached;
+            int exhaustFrames;
+            double maxExhaustError;
+            double maxUnlitError;
+            final Vector3f effectPosition = new Vector3f();
 
             @Override
             public void accept(RenderFrameEvent.Post event) {
@@ -149,6 +156,30 @@ public final class FlightScenario implements UIScenario {
                 var camera = Minecraft.getInstance().gameRenderer.getMainCamera();
                 var pose = ESCameraDriver.viewPointFor(camera);
                 if (pose == null) return;
+                if (camera.isDetached() && plane.afterburner() && plane.speed() > 30) {
+                    float partial = FrameTime.partialTicks();
+                    var offset = MoverVisualOffset.of(plane.hostEntity(), partial);
+                    int lit = 0;
+                    for (String name : List.of("burner", "afterburner")) {
+                        var node = plane.owner().findByName(name);
+                        var instance = node.getComponent(com.lowdragmc.entitystudio.client.fx.PhotonFxPlayerComponent.class).fxInstance();
+                        if (instance == null || !instance.rootPosition(effectPosition)) {
+                            maxExhaustError = Double.POSITIVE_INFINITY;
+                            continue;
+                        }
+                        var anchorPosition = node.levelPosition(partial);
+                        var rootPosition = new Vec3(effectPosition);
+                        double error = anchorPosition.add(offset).distanceTo(rootPosition);
+                        var emitter = (ParticleEmitter) instance.object(name.equals("burner") ? "glow0" : "plume" + FlightRig.PLUME_SEGMENTS);
+                        if (emitter.getParticleAmount() == 0) {
+                            maxUnlitError = Math.max(maxUnlitError, error);
+                            continue;
+                        }
+                        lit++;
+                        maxExhaustError = Math.max(maxExhaustError, error);
+                    }
+                    if (lit == 2) exhaustFrames++;
+                }
                 var anchor = plane.owner().findByName(camera.isDetached() ? "Boom" : "Eyes").levelPosition(FrameTime.partialTicks())
                         .add(MoverVisualOffset.of(plane.hostEntity(), FrameTime.partialTicks()));
                 var pivot = pose.view().pivot;
@@ -240,6 +271,14 @@ public final class FlightScenario implements UIScenario {
             if (id != null && context.level().getEntity(id) != null) context.level().getEntity(id).discard();
         });
         scenario.setGameMode(GameType.CREATIVE).step("start in first person", context -> {
+            var lens = new Quaternionf().rotationYXZ(1.2f, -0.6f, 0);
+            var bank = new Quaternionf(lens).rotateZ(1.2f);
+            var nose = bank.transform(new Vector3f(0, 0, -1));
+            var aim = lens.transform(new Vector3f(0, 0, -1));
+            context.check("pitched lens concentric headings", FlightKeys.projectDirection(nose, lens, 85, 853, 481)
+                    .distance(FlightKeys.projectDirection(aim, lens, 85, 853, 481)) < 0.001f);
+            context.check("bank correction follows horizon", HeadingControl.horizonRollRate(bank, 2) < 0
+                    && HeadingControl.horizonRollRate(bank.rotateZ(-2.4f), 2) > 0 && Math.abs(HeadingControl.horizonRollRate(lens, 2)) < 0.0001f);
             context.mc().options.setCameraType(CameraType.FIRST_PERSON);
         }).server("runway and aircraft command", context -> {
             var pilot = context.player();
@@ -293,7 +332,9 @@ public final class FlightScenario implements UIScenario {
                     var root = ESEntityRuntime.find(vehicle, FlightComponent.class).owner();
                     context.check("parked over 500m from spawn", vehicle.position().distanceTo(context.<Vec3>get("taxiStart")) > 500 && vehicle.getDeltaMovement().length() < 0.05, "parked", vehicle.position() + " " + vehicle.getDeltaMovement());
                     context.check("no vanilla box", vehicle.getBbWidth() == 0 && vehicle.getBbHeight() == 0);
-                    context.check("ten authored panels", root.findByName("AreoModel").getComponentsInChildren(AerodynamicSurfaceComponent.class, new ArrayList<>()).size() == 10);
+                    var model = root.findByName("AreoModel");
+                    context.check("nine authored panels including body fin", model.getComponentsInChildren(AerodynamicSurfaceComponent.class, new ArrayList<>()).size() == 9
+                            && model.findByName("Body").findByName("Fin2").getComponent(AerodynamicSurfaceComponent.class) != null);
                     var shapes = root.findByName("LandingGear").getComponentsInChildren(ColliderComponent.class, new ArrayList<>());
                     context.check("three wheels and struts live", shapes.size() == 6 && shapes.stream().allMatch(shape -> shape.isActive() && shape.isPhysicsCollisionEnabled()));
                     for (String name : new String[]{"Nose", "MainLeft", "MainRight"}) {
@@ -782,6 +823,9 @@ public final class FlightScenario implements UIScenario {
                     context.check("airframe matches physics mover rotation", trace.maxBodyAngle < 0.01, 0, trace.maxBodyAngle);
                     context.check("airframe matches physics mover position", trace.maxBodyOffset < 0.001, 0, trace.maxBodyOffset);
                     context.check("continuous maneuver rotation", trace.maxAngularJump < 0.2, 0, trace.maxAngularJump);
+                    ESAerodynamicsSim.LOGGER.info("Exhaust frames={} lit error={} unlit error={}", trace.exhaustFrames, trace.maxExhaustError, trace.maxUnlitError);
+                    context.check("moving boost sampled", trace.exhaustFrames > 2, ">2", trace.exhaustFrames);
+                    context.check("boost follows rendered nozzle", trace.maxExhaustError < 0.01, 0, trace.maxExhaustError);
                     context.check("no frame jumps", trace.maxJump < 0.12, 0, trace.maxJump);
                     context.check("camera tracks rendered anchor", trace.maxError < 0.01, 0, trace.maxError);
                     context.check("no roll across frames", trace.maxRoll < 0.01, 0, trace.maxRoll);
@@ -815,13 +859,35 @@ public final class FlightScenario implements UIScenario {
                     var body = flight.owner().getComponent(RigidBodyComponent.class).currentBody();
                     float spin = body.angularVelocity(new Vector3f()).length();
                     context.check("rates settle after releasing controls", spin < 0.25f, "below 0.25 rad/s", spin);
-                }).step("reduce below idle in flight", context -> wheel(-30)).serverTicks(5).server("exit", context -> {
+                }).step("reduce below idle in flight", context -> wheel(-30)).serverTicks(5).server("idle", context -> {
                     var vehicle = context.player().getVehicle();
                     var flight = ESEntityRuntime.find(vehicle, FlightComponent.class);
                     context.check("airborne throttle stops at zero", flight.throttle() == 0 && !flight.wheelsDownOnGround() && !flight.wheelBraking());
+                }).step("power before exit", context -> wheel(12)).serverTicks(6).server("exit", context -> {
+                    var vehicle = context.player().getVehicle();
+                    var flight = ESEntityRuntime.find(vehicle, FlightComponent.class);
+                    var saved = ESStateSync.capture(List.of(flight));
+                    var loaded = new FlightComponent();
+                    context.check("restore ES flight state", ESStateSync.restore(List.of(loaded), saved));
+                    context.check("switches survive reload", loaded.gearUp() && loaded.canopyOpen() && loaded.braking() && !loaded.wheelBraking());
+                    context.check("saved power survives without unattended thrust", Math.abs(flight.throttle() - 0.6f) < 0.001f && loaded.throttle() == 0
+                            && ESStateSync.capture(List.of(loaded)).getCompound("0").getFloat("throttle") == flight.throttle());
                     context.player().stopRiding();
+                    context.check("exit clears saved throttle", ESStateSync.capture(List.of(flight)).getCompound("0").getFloat("throttle") == 0);
                     context.check("no stale driver", vehicle.getControllingPassenger() == null);
                     context.check("engine idle on exit", flight.throttle() == 0);
+                    context.put("savedFlight", saved);
+                }).ticks(5).server("reload before boarding", context -> {
+                    var vehicle = context.level().getEntity(context.<Integer>get("plane"));
+                    var flight = ESEntityRuntime.find(vehicle, FlightComponent.class);
+                    ESStateSync.restore(List.of(flight), context.get("savedFlight"));
+                    context.check("empty aircraft stays idle", flight.throttle() == 0);
+                    context.player().startRiding(vehicle, true);
+                }).serverTicks(12).server("resumed pilot", context -> {
+                    var flight = ESEntityRuntime.find(context.player().getVehicle(), FlightComponent.class);
+                    context.check("pilot resumes saved power and switches", Math.abs(flight.throttle() - 0.6f) < 0.001f && flight.gearUp() && flight.canopyOpen() && flight.braking());
+                    context.player().stopRiding();
+                    context.check("resumed pilot cuts power on exit", flight.throttle() == 0);
                 }).ticks(5).step("release context", context -> {
                     context.check("front view restored after manual camera changes", context.mc().options.getCameraType() == CameraType.THIRD_PERSON_FRONT);
                     context.check("vehicle input removed", !ESInputRuntime.get().isPushed(context.get("context")));

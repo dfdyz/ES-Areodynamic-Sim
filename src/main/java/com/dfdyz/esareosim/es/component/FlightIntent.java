@@ -15,7 +15,9 @@ final class FlightIntent implements MoveIntentBlock {
             ESStateSchema.<FlightIntent>builder()
                     .varInt("keys", ESStateField.NET, input -> input.keys, (input, value) -> input.keys = value)
                     .f32("throttle", ESStateField.NET, input -> input.throttle, (input, value) -> input.throttle = value)
-                    .vec3f("heading", ESStateField.NET, input -> input.heading).build());
+                    .vec3f("heading", ESStateField.NET, input -> input.heading)
+                    .varInt("session", ESStateField.NET, input -> input.session, (input, value) -> input.session = value).build());
+    int session;
     final Vector3f heading = new Vector3f();
     int keys;
     float throttle;
@@ -28,16 +30,18 @@ final class FlightIntent implements MoveIntentBlock {
 
     public void copyFrom(MoveIntentBlock other) {
         var input = (FlightIntent) other;
+        session = input.session;
         keys = input.keys;
         throttle = input.throttle;
         heading.set(input.heading);
     }
 
     public boolean matches(MoveIntentBlock other) {
-        return other instanceof FlightIntent input && keys == input.keys && throttle == input.throttle && heading.equals(input.heading);
+        return other instanceof FlightIntent input && session == input.session && keys == input.keys && throttle == input.throttle && heading.equals(input.heading);
     }
 
     public void reset() {
+        session = 0;
         keys = 0;
         throttle = 0;
         heading.zero();

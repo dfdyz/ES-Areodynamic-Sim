@@ -51,6 +51,7 @@ public final class FlightInspectorScenario implements UIScenario {
                     var root = ESObject.deserialize(template.serialize());
                     var flight = root.getComponent(FlightComponent.class);
                     flight.slewRate = 39;
+                    flight.autoLevelThreshold = 5;
                     flight.wheelSensitivity = 7;
                     flight.pitchKp = 1.1f;
                     flight.pitchKi = 0.21f;
@@ -82,6 +83,7 @@ public final class FlightInspectorScenario implements UIScenario {
                             && copy.yawKp == 2.2f && copy.yawKi == 0.32f && copy.yawKd == 0.02f
                             && copy.rollKp == 3.3f && copy.rollKi == 0.43f && copy.rollKd == 0.03f);
                     context.check("saved inspector limits", copy.slewRate == 39 && copy.wheelSensitivity == 7);
+                    context.check("saved auto-level threshold", copy.autoLevelThreshold == 5);
                     ESEditor.current().prefabRoot().addChild(root);
                     context.put("plane", root);
                     for (var component : root.components()) ESObjectInspector.unfold(component);
@@ -95,7 +97,7 @@ public final class FlightInspectorScenario implements UIScenario {
                     var input = inspector.groupOf(root.getComponent(FlightInputComponent.class));
                     var rig = inspector.groupOf(root.getComponent(FlightRig.class));
                     context.check("context asset", has(inspector.groupOf(root.getComponent(InputContextComponent.class)), "context"));
-                    for (String key : new String[]{"bodyRef", "leftRef", "lead", "boundary", "slewRate", "wheelSensitivity", "loadLimit", "alphaLimit",
+                    for (String key : new String[]{"bodyRef", "leftRef", "lead", "boundary", "autoLevelThreshold", "slewRate", "wheelSensitivity", "loadLimit", "alphaLimit",
                             "pitchKp", "pitchKi", "pitchKd", "yawKp", "yawKi", "yawKd", "rollKp", "rollKi", "rollKd",
                             "pitchFilterMs", "yawFilterMs", "rollFilterMs",
                             "mousePitchGain", "mouseYawGain", "mouseRollGain", "mousePitchRate", "mouseYawRate", "mouseRollRate",

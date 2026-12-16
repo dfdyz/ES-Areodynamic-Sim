@@ -47,7 +47,7 @@ public final class FlightInputComponent extends PlayerInputComponent {
     @Configurable(name = "es_areo_sim.flight.hud")
     public boolean showIndicator = true;
 
-    private transient boolean acquired;
+    private transient int session;
     private transient float targetYaw, targetPitch;
     private transient float lookYaw, lookPitch;
     private transient int switches;
@@ -77,12 +77,12 @@ public final class FlightInputComponent extends PlayerInputComponent {
     public void updateFrame(float seconds) {
         super.updateFrame(seconds);
         if (!steeredHere() || !isActive()) {
-            resetAim();
+            session = 0;
             return;
         }
         var flight = owner().getComponent(FlightComponent.class);
         if (flight == null || !flight.isActive()) return;
-        acquire();
+        if (!acquire()) return;
         float yawDelta = mouseSensitivity * value(horizontal);
         float pitchDelta = mouseSensitivity * value(vertical);
         if (ClientKeys.sample(KeySpec.raw("key.keyboard.c")).value().x() > 0) {
@@ -119,22 +119,19 @@ public final class FlightInputComponent extends PlayerInputComponent {
         if (value(brake) != 0) switches ^= 1024;
     }
 
-    void resetAim() {
-        acquired = false;
-        commandedThrottle = 0;
-    }
-
-    void acquire() {
-        if (acquired) return;
-        var flight = owner().getComponent(FlightComponent.class);
-        switches = flight.frame().switches & FlightIntent.SWITCHES;
-        commandedThrottle = flight.throttle();
+    private boolean acquire() {
+        var seat = owner().getComponentInChildren(SeatComponent.class);
+        if (seat == null || seat.session == 0) return false;
+        if (session == seat.session) return true;
+        switches = seat.initialSwitches;
+        commandedThrottle = seat.initialThrottle;
         var forward = owner().levelRotation().transform(new Vector3f(0, 0, -1));
         setTargetAngles((float) Math.toDegrees(Math.atan2(-forward.x, forward.z)),
                 (float) -Math.toDegrees(Math.asin(Math.clamp(forward.y, -1f, 1f))));
         lookYaw = targetYaw;
         lookPitch = targetPitch;
-        acquired = true;
+        session = seat.session;
+        return true;
     }
 
     @ScriptCallable
@@ -153,9 +150,9 @@ public final class FlightInputComponent extends PlayerInputComponent {
 
     @Override
     protected void onProduceInput(int simTick, MoveIntentBuilder out) {
-        if (!steeredHere()) return;
-        acquire();
+        if (!steeredHere() || !acquire()) return;
         var intent = out.block(FlightIntent.TYPE);
+        intent.session = session;
         intent.keys = axis(pitch, 4) | axis(roll, 16) | axis(yaw, 64) | switches;
         intent.heading.set(target());
         intent.throttle = commandedThrottle;
