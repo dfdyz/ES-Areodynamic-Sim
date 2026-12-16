@@ -216,9 +216,25 @@ public final class AerodynamicSurfaceComponent extends ESComponent implements Ph
     }
 
     void applySurface(ESObject root, Body body) {
-        if (!(span > 0 && chord > 0)) return;
+        var sample = sampleSurface(root, body);
+        if (sample == null) return;
+        density = sample.density;
+        angleOfAttack = sample.angle;
+        lift = sample.loads.lift();
+        drag = sample.loads.drag();
+        var point = sample.point;
+        var force = sample.direction.cross(sample.axis, new Vector3f()).mul(lift).fma(-drag, sample.direction);
+        if (force.isFinite()) body.applyForce(force.x, force.y, force.z, point.x, point.y, point.z);
+    }
+
+    record SurfaceSample(Vector3d point, Vector3f offset, Vector3f direction, Vector3f axis,
+                         float density, float angle, Loads loads) {}
+
+    @Nullable
+    SurfaceSample sampleSurface(ESObject root, Body body) {
+        if (!(span > 0 && chord > 0)) return null;
         Vector3d origin = body.position(new Vector3d());
-        density = airDensity((origin.y - level().getSeaLevel()) * altitudeScale);
+        float density = airDensity((origin.y - level().getSeaLevel()) * altitudeScale);
         Matrix4f base = root.levelMatrix(new Matrix4f(), 1f, origin.x, origin.y, origin.z);
         Matrix4f surface = owner().levelMatrix(new Matrix4f(), 1f, origin.x, origin.y, origin.z);
         Quaternionf correction = body.rotation(new Quaternionf()).mul(Rotations.of(base, new Quaternionf()).invert());
@@ -232,17 +248,12 @@ public final class AerodynamicSurfaceComponent extends ESComponent implements Ph
         Vector3f velocity = body.pointVelocity(point.x, point.y, point.z, new Vector3f());
         velocity.fma(-velocity.dot(axis), axis);
         float speed = velocity.length();
-        if (!(speed > 0.01f) || !Float.isFinite(speed)) return;
+        if (!(speed > 0.01f) || !Float.isFinite(speed)) return null;
 
         double alpha = Math.atan2(-velocity.dot(up), velocity.dot(forward));
         double pitchRate = -body.angularVelocity(new Vector3f()).dot(axis);
         Loads loads = sampleLoads(alpha, speed, pitchRate, density, surface.getScale(new Vector3f()));
-        angleOfAttack = (float) Math.toDegrees(alpha);
-        lift = loads.lift();
-        drag = loads.drag();
-        Vector3f direction = velocity.div(speed);
-        Vector3f force = direction.cross(axis, new Vector3f()).mul(lift).fma(-drag, direction);
-        if (force.isFinite()) body.applyForce(force.x, force.y, force.z, point.x, point.y, point.z);
+        return new SurfaceSample(point, offset, velocity.div(speed), axis, density, (float) Math.toDegrees(alpha), loads);
     }
 
     public record Loads(float lift, float drag) {}

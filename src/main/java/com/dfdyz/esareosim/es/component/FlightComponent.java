@@ -15,6 +15,7 @@ import com.lowdragmc.entitystudio.runtime.entity.Rideable;
 import com.lowdragmc.entitystudio.core.script.ScriptClass;
 import com.lowdragmc.entitystudio.core.script.ScriptCallable;
 import com.lowdragmc.entitystudio.runtime.control.PlayerInputComponent;
+import com.lowdragmc.entitystudio.runtime.collision.ColliderComponent;
 import com.lowdragmc.entitystudio.runtime.entity.StudioEntities;
 import com.lowdragmc.entitystudio.runtime.physics.RigidBodyComponent;
 import com.lowdragmc.entitystudio.runtime.prefab.*;
@@ -24,7 +25,6 @@ import net.minecraft.commands.Commands;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
 import net.neoforged.neoforge.event.entity.EntityEvent;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
@@ -236,6 +236,8 @@ public final class FlightComponent extends MovementComponent {
     public boolean canopyOpen() { return (frame().switches & 512) != 0; }
     @ScriptCallable(pure = true)
     public boolean braking() { return (frame().switches & 1024) != 0; }
+    public boolean wheelsDownOnGround() { return (frame().switches & FlightIntent.WHEEL_CONTACT) != 0; }
+    public boolean wheelBraking() { return (frame().switches & FlightIntent.WHEEL_BRAKE) != 0; }
     @ScriptCallable(pure = true)
     public int speed() { return rigid == null ? 0 : Math.round(rigid.getPhysicsLinearVelocity().length()); }
     int speedKmh() { return rigid == null ? 0 : Math.round(rigid.getPhysicsLinearVelocity().length() * 3.6f); }
@@ -287,8 +289,11 @@ public final class FlightComponent extends MovementComponent {
         if (input != null) input.resetAim();
         control.save(frame().history);
         frame().throttle = 0;
+        frame().switches &= ~FlightIntent.WHEEL_BRAKE;
         markStateDirty();
     }
+
+    private transient boolean hadPassenger;
 
     private void applyPanels() {
         var panels = frame().panels;
@@ -312,10 +317,15 @@ public final class FlightComponent extends MovementComponent {
         if (shape != null && shape.isActive() && host.getEyeHeight() != shape.standing().eyeHeight) host.refreshDimensions();
         if (host.level().isClientSide()) {
             applyPanels();
-            var input = owner().getComponent(FlightInputComponent.class);
-            if (input != null && input.isActive() && input.steeredHere()) {
-                FlightKeys.status(this, (Player) host.getControllingPassenger());
+            if (hadPassenger && !host.isVehicle()) {
+                var entry = owner().findByName("PilotEntry");
+                var collider = entry == null ? null : entry.getComponent(ColliderComponent.class);
+                if (collider != null && collider.isActive() && !collider.isPhysicsCollisionEnabled()) {
+                    collider.leaveWorld();
+                    collider.syncNow();
+                }
             }
+            hadPassenger = host.isVehicle();
         }
     }
 
@@ -331,7 +341,7 @@ public final class FlightComponent extends MovementComponent {
         control.restore(frame.history);
         boolean piloted = hostEntity().getControllingPassenger() != null;
         if (piloted && intent != null) {
-            frame.switches = intent.keys & 1792;
+            frame.switches = intent.keys & FlightIntent.SWITCHES;
             frame.throttle = intent.throttle;
         } else if (!piloted) {
             frame.throttle = 0;
@@ -348,6 +358,11 @@ public final class FlightComponent extends MovementComponent {
             ground = suspension(null, origin, rotation, 0, struts.z)
                     || suspension(null, origin, rotation, -struts.x, struts.y)
                     || suspension(null, origin, rotation, struts.x, struts.y);
+        }
+        frame.switches &= FlightIntent.SWITCHES;
+        if (ground) {
+            frame.switches |= FlightIntent.WHEEL_CONTACT;
+            if (frame.throttle == 0) frame.switches |= keys & FlightIntent.WHEEL_BRAKE;
         }
         float speed = Math.max(0, -velocity.z);
         float authority = ground && speed < 0.5f ? 0 : Math.min(1, speed / 16);
@@ -401,7 +416,7 @@ public final class FlightComponent extends MovementComponent {
         float drag = 0.003f + 0.002f * frame.extension + (braking() ? 0.009f : 0);
         float thrust = thrustAcceleration * Math.min(1, throttle) + boostAcceleration * 10 * Math.max(0, throttle - 1);
         var acceleration = new Vector3f(-velocity.x * 1.8f, 0, -thrust - velocity.z * velocity.length() * drag);
-        if (ground && (braking() || throttle == 0)) acceleration.z -= Math.clamp(velocity.z * 8, -9f, 9f);
+        if (ground && wheelBraking()) acceleration.z -= Math.clamp(velocity.z * 8, -9f, 9f);
         acceleration.rotate(rotation).add(0, -gravity, 0).mul(body.mass());
         body.applyForceToCenter(acceleration.x, acceleration.y, acceleration.z);
         var torque = new Vector3f(pitch * 2.6f, turn * 1.8f, bank * 4).mul(authority).fma(-3.5f, rates);

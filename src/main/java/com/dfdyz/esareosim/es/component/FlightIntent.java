@@ -8,6 +8,9 @@ import com.lowdragmc.entitystudio.core.state.ESStateSchema;
 import org.joml.Vector3f;
 
 final class FlightIntent implements MoveIntentBlock {
+    static final int SWITCHES = 256 | 512 | 1024;
+    static final int WHEEL_BRAKE = 2048;
+    static final int WHEEL_CONTACT = 4096;
     static final MoveIntentBlockType<FlightIntent> TYPE = MoveIntentBlocks.register("es_areo_sim:flight", FlightIntent::new,
             ESStateSchema.<FlightIntent>builder()
                     .varInt("keys", ESStateField.NET, input -> input.keys, (input, value) -> input.keys = value)
@@ -18,7 +21,7 @@ final class FlightIntent implements MoveIntentBlock {
     float throttle;
 
     public void sanitise() {
-        keys &= 2044;
+        keys &= 252 | SWITCHES | WHEEL_BRAKE;
         throttle = Float.isFinite(throttle) ? Math.clamp(throttle, 0f, 1.1f) : 0;
         if (!heading.isFinite() || Math.abs(heading.lengthSquared() - 1) > 0.01f) heading.zero();
     }

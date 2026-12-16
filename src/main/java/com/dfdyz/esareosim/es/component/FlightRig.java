@@ -118,12 +118,38 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
         return Math.abs(next - target) < 0.001f ? target : next;
     }
 
+    public static final int PLUME_SEGMENTS = 46;
+    public static final int MACH_RINGS = 5;
+    public static final int HEAT_LAYERS = 12;
+
+    public static float plumeLength(float boost) {
+        return 1.1f + 3.73f * boost;
+    }
+
+    public static float ringPosition(int index) {
+        return (6 + 8 * index) / (float) PLUME_SEGMENTS;
+    }
+
     private static final class Exhaust {
+        private static float attenuation(float progress) {
+            float remaining = 1 - progress;
+            return 0.025f + 0.975f * remaining * remaining;
+        }
+
         static void update(FxHandle inside, FxHandle outside, float wallAlpha, float chamberAlpha, float plumeAlpha, float boost) {
             var color = new org.joml.Vector4f(1, 1, 1, wallAlpha);
             if (inside instanceof com.lowdragmc.entitystudio.client.fx.PhotonFxInstance glow) {
                 for (int index = 0; index < 2; index++) {
                     if (glow.object("glow" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter emitter) {
+                        emitter.setRGBAColor(color);
+                    }
+                }
+                for (int index = 0; index < HEAT_LAYERS; index++) {
+                    if (glow.object("heat" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter emitter) {
+                        float progress = index / (HEAT_LAYERS - 1f);
+                        float extent = 1.65f + 3.7f * boost;
+                        emitter.transform().localPosition(new Vector3f(0, 0, 0.55f + extent * progress));
+                        color.w = (0.42f * wallAlpha + 0.65f * chamberAlpha) * (1 - 0.9f * progress);
                         emitter.setRGBAColor(color);
                     }
                 }
@@ -135,13 +161,35 @@ public final class FlightRig extends ESComponent implements PoseSourceComponent.
                         emitter.setRGBAColor(color);
                     }
                 }
-                float length = 0.55f + 1.865f * boost;
-                for (int index = 0; index < 24; index++) {
+                float length = plumeLength(boost);
+                for (int index = 0; index <= PLUME_SEGMENTS; index++) {
                     if (flame.object("plume" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter emitter) {
-                        float progress = index / 23f;
+                        float progress = index / (float) PLUME_SEGMENTS;
                         emitter.transform().localPosition(new Vector3f(0, 0, length * progress));
-                        color.w = plumeAlpha * (1 - 0.78f * progress);
+                        color.w = plumeAlpha * attenuation(progress);
                         emitter.setRGBAColor(color);
+                        if (index % 2 == 0 && flame.object("light" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter light) {
+                            light.transform().localPosition(new Vector3f(0, 0, length * progress));
+                            color.w *= 0.52f;
+                            light.setRGBAColor(color);
+                        }
+                    }
+                }
+                for (int index = 0; index < MACH_RINGS; index++) {
+                    if (flame.object("mach" + index) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter emitter) {
+                        float progress = ringPosition(index);
+                        emitter.transform().localPosition(new Vector3f(0, 0, length * progress));
+                        float intensity = plumeAlpha * attenuation(progress);
+                        color.w = 0.83f * intensity;
+                        emitter.setRGBAColor(color);
+                        for (int slice = -3; slice <= 3; slice++) {
+                            if (flame.object("shock" + index + "_" + slice) instanceof com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter shock) {
+                                float offset = progress + slice * 0.8f / PLUME_SEGMENTS;
+                                shock.transform().localPosition(new Vector3f(0, 0, length * offset));
+                                color.w = intensity * (1.55f - 0.44f * Math.abs(slice));
+                                shock.setRGBAColor(color);
+                            }
+                        }
                     }
                 }
             }

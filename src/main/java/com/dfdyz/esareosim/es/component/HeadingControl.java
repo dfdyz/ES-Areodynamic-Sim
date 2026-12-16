@@ -5,6 +5,8 @@ import org.joml.Vector3f;
 
 public final class HeadingControl {
     private static final float PITCH_REFERENCE_PRESSURE_PA = 1050f;
+    private static final float ROLL_REFERENCE_PRESSURE_PA = 2100f;
+    private static final float ROLL_TRIM_PER_RADIAN_PER_SECOND = 0.6f;
     private final Vector3f previousVelocity = new Vector3f();
     private boolean sampled;
     private float load = 1;
@@ -78,13 +80,17 @@ public final class HeadingControl {
         }
 
         float update(float target, float measured, float seconds, float kp, float ki, float kd, float filterMs) {
+            return update(target, measured, seconds, kp, ki, kd, filterMs, 0);
+        }
+
+        float update(float target, float measured, float seconds, float kp, float ki, float kd, float filterMs, float feedForward) {
             float error = target - measured;
             if (Float.isFinite(previous)) {
                 float slope = (measured - previous) / seconds;
                 derivative += (slope - derivative) * seconds / (0.04f + seconds);
             }
             previous = measured;
-            float output = kp * error - kd * derivative;
+            float output = kp * error - kd * derivative + feedForward;
             if (ki == 0) integral = 0;
             float candidate = unit(integral + ki * error * seconds);
             if ((output + candidate) * Math.signum(error) <= 1) integral = candidate;
@@ -109,9 +115,12 @@ public final class HeadingControl {
             return new Surfaces(0, 0, 0);
         }
         float pitchGain = PITCH_REFERENCE_PRESSURE_PA / Math.max(PITCH_REFERENCE_PRESSURE_PA, pressure);
+        float rollGain = ROLL_REFERENCE_PRESSURE_PA / Math.max(ROLL_REFERENCE_PRESSURE_PA, pressure);
+        float rollTrim = Math.min(gains.rollKp, ROLL_TRIM_PER_RADIAN_PER_SECOND * (float) Math.sqrt(rollGain));
         return new Surfaces(pitch.update(target.pitch, measured.x, seconds, gains.pitchKp * pitchGain, gains.pitchKi * pitchGain, gains.pitchKd * pitchGain, gains.pitchFilterMs),
                 yaw.update(target.yaw, measured.y, seconds, gains.yawKp, gains.yawKi, gains.yawKd, gains.yawFilterMs),
-                roll.update(target.roll, measured.z, seconds, gains.rollKp, gains.rollKi, gains.rollKd, gains.rollFilterMs));
+                roll.update(target.roll, measured.z, seconds, gains.rollKp * rollGain, gains.rollKi,
+                        gains.rollKd * rollGain * rollGain, gains.rollFilterMs, target.roll * rollTrim * (1 - rollGain)));
     }
 
     void resetRates() {
@@ -120,9 +129,10 @@ public final class HeadingControl {
         roll.reset();
     }
 
-    public static float throttle(float current, float scroll, float sensitivity) {
+    static float throttleRequest(float current, float scroll, float sensitivity) {
         if (current > 1 && scroll < 0) return 1;
-        float next = Math.clamp(current + scroll * Math.clamp(sensitivity, 0.1f, 25f) / 100, 0f, 1.1f);
+        float next = Math.min(current + scroll * Math.clamp(sensitivity, 0.1f, 25f) / 100, 1.1f);
+        if (Math.abs(next) < 0.00001f) return 0;
         return Math.abs(next - 1) < 0.00001f ? 1 : next;
     }
 

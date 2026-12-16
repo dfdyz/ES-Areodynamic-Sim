@@ -124,11 +124,11 @@ public final class AircraftBake implements UIScenario {
             surface(aero, rigid, "Fin", 0, 0.5824863f, 6.0817323f, 2.6f, 2.4f, true);
             var gear = child(root, "LandingGear", 0, 0, 0);
             var nose = child(gear, "Nose", 0, 0.211774f, -3.225845f);
-            collider(nose, EsShape.box(0.21f, 0.2f, 0.21f), 0, 0, 0);
+            collider(nose, EsShape.sphere(0.2f), 0, 0, 0);
             collider(nose, EsShape.box(0.07f, 0.47f, 0.07f), 0, 0.56f, 0.04f);
             for (int side : new int[]{-1, 1}) {
                 var main = child(gear, side < 0 ? "MainLeft" : "MainRight", side * 1.214865f, 0.324101f, 1.565161f);
-                collider(main, EsShape.box(0.13f, 0.31f, 0.32f), 0, 0, 0);
+                collider(main, EsShape.sphere(0.31f), 0, 0, 0);
                 collider(main, EsShape.box(0.08f, 0.6f, 0.08f), -side * 0.35f, 0.57f, -0.02f)
                         .rotationDegrees().z = side * 31;
             }
@@ -193,7 +193,7 @@ public final class AircraftBake implements UIScenario {
         axis(context, "vertical", KeySpec.axis(KeyCatalogue.MOUSE_Y), null);
         axis(context, "throttle", KeySpec.axis(FlightInputComponent.WHEEL), null);
         toggle(context, "gear", "g");
-        toggle(context, "canopy", "c");
+        toggle(context, "canopy", "h");
         toggle(context, "brake", "b");
         return write("flight", "es_input_context", InputCodecs.writeContext(context));
     }

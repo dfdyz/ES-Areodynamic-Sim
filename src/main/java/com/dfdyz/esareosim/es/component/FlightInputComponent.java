@@ -85,7 +85,7 @@ public final class FlightInputComponent extends PlayerInputComponent {
         acquire();
         float yawDelta = mouseSensitivity * value(horizontal);
         float pitchDelta = mouseSensitivity * value(vertical);
-        if (ClientKeys.sample(KeySpec.raw("key.keyboard.left.alt")).value().x() > 0) {
+        if (ClientKeys.sample(KeySpec.raw("key.keyboard.c")).value().x() > 0) {
             lookYaw = Mth.wrapDegrees(lookYaw + yawDelta);
             lookPitch = Math.clamp(lookPitch + pitchDelta, -85f, 85f);
         } else {
@@ -103,8 +103,17 @@ public final class FlightInputComponent extends PlayerInputComponent {
             driver.setXRot(lookPitch);
         }
         float scroll = value(throttle);
-        if (scroll != 0 && Float.isFinite(scroll)) commandedThrottle = HeadingControl.throttle(commandedThrottle,
-                Math.clamp(scroll, -120f, 120f), flight.wheelSensitivity);
+        if (!flight.wheelsDownOnGround()) switches &= ~FlightIntent.WHEEL_BRAKE;
+        if (scroll != 0 && Float.isFinite(scroll)) {
+            scroll = Math.clamp(scroll, -120f, 120f);
+            if (scroll > 0 && (switches & FlightIntent.WHEEL_BRAKE) != 0) {
+                switches &= ~FlightIntent.WHEEL_BRAKE;
+                scroll = Math.max(0, scroll - 1);
+            }
+            float next = HeadingControl.throttleRequest(commandedThrottle, scroll, flight.wheelSensitivity);
+            if (flight.wheelsDownOnGround() && next < 0) switches |= FlightIntent.WHEEL_BRAKE;
+            commandedThrottle = Math.max(0, next);
+        }
         if (value(gear) != 0) switches ^= 256;
         if (value(canopy) != 0) switches ^= 512;
         if (value(brake) != 0) switches ^= 1024;
@@ -118,7 +127,7 @@ public final class FlightInputComponent extends PlayerInputComponent {
     void acquire() {
         if (acquired) return;
         var flight = owner().getComponent(FlightComponent.class);
-        switches = flight.frame().switches;
+        switches = flight.frame().switches & FlightIntent.SWITCHES;
         commandedThrottle = flight.throttle();
         var forward = owner().levelRotation().transform(new Vector3f(0, 0, -1));
         setTargetAngles((float) Math.toDegrees(Math.atan2(-forward.x, forward.z)),

@@ -8,6 +8,7 @@ import com.lowdragmc.entitystudio.runtime.input.KeyCatalogue;
 import com.lowdragmc.entitystudio.runtime.input.InputContextComponent;
 import com.lowdragmc.entitystudio.runtime.prefab.FrameTime;
 import com.lowdragmc.lowdraglib2.gui.hud.ModularHudLayer;
+import com.lowdragmc.lowdraglib2.gui.texture.SDFRectTexture;
 import com.lowdragmc.lowdraglib2.gui.ui.ModularUI;
 import com.lowdragmc.lowdraglib2.gui.ui.UI;
 import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
@@ -18,7 +19,8 @@ import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
-import net.minecraft.world.entity.player.Player;
+import net.minecraft.client.gui.GuiGraphics;
+import java.util.LinkedHashMap;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -31,15 +33,25 @@ import org.lwjgl.glfw.GLFW;
 
 @EventBusSubscriber(modid = "es_areo_sim", value = Dist.CLIENT)
 public final class FlightKeys {
+    private static final SDFRectTexture HEADING_LINE = SDFRectTexture.of(0xff8dffcc).setRadius(0.5f);
+    private static final SDFRectTexture TARGET_RING = SDFRectTexture.of(0).setRadius(7.5f).setStroke(1).setBorderColor(0xffffdc42);
+    private static final SDFRectTexture TARGET_DOT = SDFRectTexture.of(0xffffdc42).setRadius(0.6f);
     private static FlightComponent active;
     private static CameraType previousCamera;
     private static double fov = 70;
     private static float wheel;
     private static ModularUI hud;
+    private static Label powerTitle;
+    private static final LinkedHashMap<String, Notice> notices = new LinkedHashMap<>();
+    private static int lastSwitches;
+    private static int hudTick;
+    private record Notice(Component text, int created, int expires) {}
     private static final Label[] values = new Label[3];
 
     @SubscribeEvent
     public static void registerHud(RegisterGuiLayersEvent event) {
+        event.registerAbove(VanillaGuiLayers.BOSS_OVERLAY, ResourceLocation.fromNamespaceAndPath("es_areo_sim", "flight_notices"),
+                (graphics, timer) -> drawNotices(graphics, timer.getGameTimeDeltaPartialTick(false)));
         event.registerAbove(VanillaGuiLayers.BOSS_OVERLAY, ResourceLocation.fromNamespaceAndPath("es_areo_sim", "flight"),
                 (ModularHudLayer) () -> {
                     var plane = current();
@@ -50,12 +62,20 @@ public final class FlightKeys {
                         String[] names = {"power", "airspeed", "altitude"};
                         for (int row = 0; row < names.length; row++) {
                             var title = cell(root, 9, row);
+                            if (row == 0) powerTitle = title;
                             title.setText(Component.translatable("es_areo_sim.flight." + names[row]));
                             values[row] = cell(root, 66, row);
                         }
                         hud = new ModularUI(UI.of(root));
                     }
-                    values[0].setText(Math.round(plane.throttle() * 100) + (plane.afterburner() ? "% AB" : "%"), false);
+                    boolean stopped = plane.wheelBraking();
+                    int color = stopped || plane.afterburner() ? 0xffff4545 : 0xffffffff;
+                    powerTitle.setText(Component.translatable(stopped ? "es_areo_sim.flight.wheelBrake" : "es_areo_sim.flight.power"));
+                    powerTitle.textStyle(style -> style.textColor(color));
+                    values[0].textStyle(style -> style.textColor(color));
+                    String percent = Math.round(plane.throttle() * 100) + "%";
+                    values[0].setText(stopped ? Component.empty() : plane.afterburner()
+                            ? Component.translatable("es_areo_sim.flight.boost", percent) : Component.literal(percent));
                     values[1].setText(plane.speedKmh() + " km/h", false);
                     values[2].setText(Math.round(plane.hostEntity().getY()) + " m", false);
                     return hud;
@@ -65,7 +85,7 @@ public final class FlightKeys {
     private static Label cell(UIElement root, int left, int row) {
         var label = new Label();
         label.textStyle(style -> style.textAlignHorizontal(Horizontal.LEFT).textShadow(true).textColor(0xffffffff));
-        label.lss("position", "absolute").lss("left", left).lss("top", 9 + 13 * row).lss("width", 55).lss("height", 12);
+        label.lss("position", "absolute").lss("left", left).lss("top", 9 + 13 * row).lss("width", row == 0 ? 100 : 55).lss("height", 12);
         root.addChild(label);
         return label;
     }
@@ -121,13 +141,23 @@ public final class FlightKeys {
             if (hud != null) hud.onRemoved();
             hud = null;
             active = plane;
+            notices.clear();
+            lastSwitches = plane == null ? 0 : plane.frame().switches;
             wheel = 0;
         }
     }
 
     @SubscribeEvent
     public static void updateDriver(ClientTickEvent.Post event) {
-        current();
+        var plane = current();
+        if (plane == null || Minecraft.getInstance().isPaused()) return;
+        hudTick++;
+        notices.values().removeIf(notice -> notice.expires <= hudTick);
+        int changed = lastSwitches ^ plane.frame().switches;
+        lastSwitches = plane.frame().switches;
+        if ((changed & 256) != 0) notifySwitch("gear", plane.gearUp());
+        if ((changed & 1024) != 0) notifySwitch("brake", plane.braking());
+        if ((changed & 512) != 0) notifySwitch("canopy", plane.canopyOpen());
     }
 
     @SubscribeEvent
@@ -178,8 +208,9 @@ public final class FlightKeys {
         event.setCanceled(true);
         var camera = minecraft.gameRenderer.getMainCamera();
         var graphics = event.getGuiGraphics();
-        int halfWidth = graphics.guiWidth() / 2;
-        int halfHeight = graphics.guiHeight() / 2;
+        var window = minecraft.getWindow();
+        double halfWidth = window.getWidth() / (2 * window.getGuiScale());
+        double halfHeight = window.getHeight() / (2 * window.getGuiScale());
         double focal = halfHeight / Math.tan(Math.toRadians(fov * 0.5));
         for (int index = 0; index < 2; index++) {
             var direction = index == 0 ? plane.owner().levelRotation(FrameTime.partialTicks()).transform(new Vector3f(0, 0, -1)) : input.target();
@@ -187,28 +218,43 @@ public final class FlightKeys {
             double scale = focal / Math.max(0.001f, -direction.z);
             scale = Math.min(scale, Math.min((halfWidth - 12) / Math.max(0.001f, Math.abs(direction.x)),
                     (halfHeight - 12) / Math.max(0.001f, Math.abs(direction.y))));
-            int centerX = halfWidth + (int) Math.round(direction.x * scale);
-            int centerY = halfHeight - (int) Math.round(direction.y * scale);
+            float centerX = (float) (halfWidth + direction.x * scale);
+            float centerY = (float) (halfHeight - direction.y * scale);
             if (index == 0) {
-                graphics.fill(centerX - 11, centerY, centerX - 3, centerY + 1, 0xff8dffcc);
-                graphics.fill(centerX + 4, centerY, centerX + 12, centerY + 1, 0xff8dffcc);
-                graphics.fill(centerX, centerY - 5, centerX + 1, centerY + 2, 0xff8dffcc);
+                HEADING_LINE.draw(graphics, 0, 0, centerX - 11.5f, centerY - 0.5f, 8, 1, 0);
+                HEADING_LINE.draw(graphics, 0, 0, centerX + 3.5f, centerY - 0.5f, 8, 1, 0);
+                HEADING_LINE.draw(graphics, 0, 0, centerX - 0.5f, centerY - 5.5f, 1, 7, 0);
             } else {
-                for (int point = 0; point < 56; point++) {
-                    double angle = point * Math.PI / 28;
-                    int pixelX = centerX + (int) Math.round(7 * Math.cos(angle));
-                    int pixelY = centerY + (int) Math.round(7 * Math.sin(angle));
-                    graphics.fill(pixelX, pixelY, pixelX + 1, pixelY + 1, 0xffffdc42);
-                }
-                graphics.fill(centerX, centerY, centerX + 1, centerY + 1, 0xffffdc42);
+                TARGET_RING.draw(graphics, 0, 0, centerX - 7.5f, centerY - 7.5f, 15, 15, 0);
+                TARGET_DOT.draw(graphics, 0, 0, centerX - 0.6f, centerY - 0.6f, 1.2f, 1.2f, 0);
             }
         }
     }
 
-    static void status(FlightComponent plane, Player pilot) {
-        if (pilot.tickCount % 4 == 0) {
-            pilot.displayClientMessage(Component.translatable("es_areo_sim.flight.status", plane.gearUp() ? "↑" : "↓", plane.braking() ? "ON" : "OFF",
-                    plane.canopyOpen() ? "↑" : "↓"), true);
+    @SubscribeEvent
+    public static void hideHotbar(RenderGuiLayerEvent.Pre event) {
+        if ((event.getName().equals(VanillaGuiLayers.HOTBAR) || event.getName().equals(VanillaGuiLayers.SELECTED_ITEM_NAME))
+                && current() != null) event.setCanceled(true);
+    }
+
+    private static void notifySwitch(String key, boolean enabled) {
+        var old = notices.get(key);
+        var text = Component.translatable("es_areo_sim.flight." + key + (enabled ? ".on" : ".off"));
+        notices.put(key, new Notice(text, old == null ? hudTick : old.created, hudTick + 70));
+    }
+
+    private static void drawNotices(GuiGraphics graphics, float partial) {
+        var minecraft = Minecraft.getInstance();
+        if (active == null || minecraft.options.hideGui || notices.isEmpty()) return;
+        int left = Math.round(graphics.guiWidth() * 0.27f);
+        float bottom = graphics.guiHeight() * 0.90f;
+        for (var notice : notices.sequencedValues().reversed()) {
+            float enter = Math.clamp((hudTick + partial - notice.created) / 4, 0f, 1f);
+            float fade = Math.clamp((notice.expires - hudTick - partial) / 10, 0f, 1f);
+            int alpha = Math.round(255 * enter * fade);
+            if (alpha > 3) graphics.drawString(minecraft.font, notice.text, left, Math.round(bottom + 10 * (1 - enter)),
+                    (alpha << 24) | 0xffffff, true);
+            bottom -= 12 * enter * fade;
         }
     }
 }

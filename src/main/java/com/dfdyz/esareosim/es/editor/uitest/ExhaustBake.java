@@ -1,5 +1,6 @@
 package com.dfdyz.esareosim.es.editor.uitest;
 
+import com.dfdyz.esareosim.es.component.FlightRig;
 import com.lowdragmc.entitystudio.runtime.asset.AssetFolders;
 import com.lowdragmc.kilagraph.rendertype.nodes.fragment.FragmentAlphaBlock;
 import com.lowdragmc.kilagraph.rendertype.nodes.fragment.FragmentBaseColorBlock;
@@ -24,6 +25,7 @@ import com.lowdragmc.photon.client.fx.FX;
 import com.lowdragmc.photon.client.gameobject.emitter.data.EmissionSetting;
 import com.lowdragmc.photon.client.gameobject.emitter.data.MaterialSetting;
 import com.lowdragmc.photon.client.gameobject.emitter.data.material.BlendMode;
+import com.lowdragmc.photon.client.gameobject.emitter.data.material.kila.KilaPresets;
 import com.lowdragmc.photon.client.gameobject.emitter.data.material.ShaderGraphMaterial;
 import com.lowdragmc.photon.client.gameobject.emitter.data.number.NumberFunction;
 import com.lowdragmc.photon.client.gameobject.emitter.data.number.NumberFunction3;
@@ -61,15 +63,41 @@ public final class ExhaustBake implements UIScenario {
             var inside = new FX();
             inside.getFxData().objects().add(particle("glow0", glow, -0.12f, 0.44f));
             inside.getFxData().objects().add(particle("glow1", glow, -0.01f, 0.43f));
+            for (int index = 0; index < FlightRig.HEAT_LAYERS; index++) {
+                var haze = KilaPresets.JET_EXHAUST.create();
+                haze.screenDistortion.vectorOnly = true;
+                haze.screenDistortion.keepForeground = true;
+                haze.screenDistortion.texture.scroll(0.13f, 0.85f + 0.07f * index);
+                inside.getFxData().objects().add(particle("heat" + index, new MaterialSetting(haze),
+                        0.55f + 0.38f * index, 0.73f + 0.035f * index));
+            }
             save("burner", inside);
             var plume = new FX();
             plume.getFxData().objects().add(particle("chamber0", core, -0.13f, 0.46f));
             plume.getFxData().objects().add(particle("chamber1", core, -0.02f, 0.42f));
             plume.getFxData().objects().add(particle("chamber2", core, 0.025f, 0.37f));
-            for (int index = 0; index < 24; index++) {
-                float progress = index / 24f;
-                float radius = 0.51f * (1 - 0.71f * progress);
-                plume.getFxData().objects().add(particle("plume" + index, index < 4 ? inner : flame, index * 0.105f, radius));
+            var mach = material("mach", 0.52f, 0.82f, 1.35f);
+            var light = material("radiance", 0.14f, 0.48f, 1.65f);
+            var shock = material("shock", 0.65f, 1.15f, 1.8f);
+            float length = FlightRig.plumeLength(1);
+            for (int index = 0; index <= FlightRig.PLUME_SEGMENTS; index++) {
+                float progress = index / (float) FlightRig.PLUME_SEGMENTS;
+                float pinch = (float) Math.cos((index - 6) * Math.PI / 4);
+                float radius = (0.49f - 0.055f * pinch) * (1 - 0.65f * progress);
+                plume.getFxData().objects().add(particle("plume" + index, index < 4 ? inner : flame, length * progress, radius));
+                if (index % 2 == 0) {
+                    plume.getFxData().objects().add(particle("light" + index, light, length * progress, radius * 1.32f));
+                }
+            }
+            for (int index = 0; index < FlightRig.MACH_RINGS; index++) {
+                float progress = FlightRig.ringPosition(index);
+                float radius = 0.44f * (1 - 0.65f * progress);
+                plume.getFxData().objects().add(particle("mach" + index, mach, length * progress, radius));
+                for (int slice = -3; slice <= 3; slice++) {
+                    float width = radius * (0.31f + 0.19f * Math.abs(slice));
+                    plume.getFxData().objects().add(particle("shock" + index + "_" + slice, shock,
+                            length * progress + slice * 0.084f, width));
+                }
             }
             save("afterburner", plume);
         } catch (IOException exception) {
@@ -90,15 +118,23 @@ public final class ExhaustBake implements UIScenario {
         KGGameTestHelpers.wire(graph, mask.getInputsById().get("coords"), uv.getOutputsById().get("out"));
         KGGameTestHelpers.wire(graph, mask.getInputsById().get("center"), center.getOutputsById().get("out"));
         boolean wall = name.equals("burner");
-        boolean disk = wall || name.equals("core");
+        boolean mach = name.equals("mach");
+        boolean disk = wall || mach || name.equals("core");
         KGGameTestHelpers.setInputConstant(mask, "radius", disk ? 0.35f : 0.09f);
-        KGGameTestHelpers.setInputConstant(mask, "hardness", disk ? 0.86f : 0.60f);
+        boolean soft = name.equals("radiance") || name.equals("shock");
+        KGGameTestHelpers.setInputConstant(mask, "hardness", mach ? 0.86f : soft ? 0.61f : disk ? 0.86f : 0.60f);
         var coverage = mask.getOutputsById().get("out");
-        if (wall) {
+        if (soft) {
+            var falloff = KGGameTestHelpers.addRegisteredNode(graph, MultiplyNode.class);
+            KGGameTestHelpers.wire(graph, falloff.getInputsById().get("a"), coverage);
+            KGGameTestHelpers.wire(graph, falloff.getInputsById().get("b"), coverage);
+            coverage = falloff.getOutputsById().get("out");
+        }
+        if (wall || mach) {
             var hole = KGGameTestHelpers.addRegisteredNode(graph, SphereMaskNode.class);
             KGGameTestHelpers.wire(graph, hole.getInputsById().get("coords"), uv.getOutputsById().get("out"));
             KGGameTestHelpers.wire(graph, hole.getInputsById().get("center"), center.getOutputsById().get("out"));
-            KGGameTestHelpers.setInputConstant(hole, "radius", 0.21f);
+            KGGameTestHelpers.setInputConstant(hole, "radius", mach ? 0.15f : 0.21f);
             KGGameTestHelpers.setInputConstant(hole, "hardness", 0.83f);
             var ring = KGGameTestHelpers.addRegisteredNode(graph, SubtractNode.class);
             KGGameTestHelpers.wire(graph, ring.getInputsById().get("a"), coverage);
@@ -133,10 +169,19 @@ public final class ExhaustBake implements UIScenario {
     }
 
     private static ParticleEmitter particle(String name, FilePath path, float offset, float radius) {
+        var material = new MaterialSetting(new ShaderGraphMaterial(path));
+        material.setRenderStateSource(MaterialSetting.RenderStateSource.CUSTOM);
+        material.setBlend((name.startsWith("plume") ? BlendMode.Preset.ALPHA : BlendMode.Preset.ADDITIVE).create());
+        return particle(name, material, offset, radius);
+    }
+
+    private static ParticleEmitter particle(String name, MaterialSetting material, float offset, float radius) {
         var emitter = new ParticleEmitter();
         emitter.setName(name);
         var config = emitter.config;
-        if (!name.startsWith("plume")) config.renderer.setFacingMode(FacingMode.EMITTER_TRANSFORM_XY);
+        if (name.startsWith("glow") || name.startsWith("chamber") || name.startsWith("mach")) {
+            config.renderer.setFacingMode(FacingMode.EMITTER_TRANSFORM_XY);
+        }
         config.setSimulationSpace(ParticleConfig.Space.Local);
         config.setLooping(true);
         config.setDuration(400);
@@ -151,9 +196,6 @@ public final class ExhaustBake implements UIScenario {
         burst.setCount(NumberFunction.constant(1));
         burst.cycles = 1;
         config.emission.getBursts().add(burst);
-        var material = new MaterialSetting(new ShaderGraphMaterial(path));
-        material.setRenderStateSource(MaterialSetting.RenderStateSource.CUSTOM);
-        material.setBlend((name.startsWith("plume") ? BlendMode.Preset.ALPHA : BlendMode.Preset.ADDITIVE).create());
         config.renderer.getMaterials().clear();
         config.renderer.getMaterials().add(material);
         emitter.transform().localPosition(new Vector3f(0, 0, offset));

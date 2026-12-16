@@ -5,6 +5,7 @@ import com.dfdyz.esareosim.es.component.FlightComponent;
 import com.dfdyz.esareosim.es.component.FlightInputComponent;
 import com.lowdragmc.entitystudio.runtime.camera.CameraAnchor;
 import com.dfdyz.esareosim.es.component.FlightRig;
+import com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter;
 import com.dfdyz.esareosim.es.component.SeatComponent;
 import com.lowdragmc.entitystudio.client.camera.ESCameraDriver;
 import com.lowdragmc.entitystudio.client.runtime.MoverVisualOffset;
@@ -29,6 +30,7 @@ import org.joml.Vector3f;
 import com.lowdragmc.entitystudio.client.input.ClientKeys;
 import com.lowdragmc.entitystudio.runtime.camera.CameraComponent;
 import com.lowdragmc.entitystudio.runtime.collision.ColliderComponent;
+import com.lowdragmc.entitystudio.core.collision.EsShape;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.phys.AABB;
@@ -108,6 +110,7 @@ public final class FlightScenario implements UIScenario {
     public void define(ScenarioBuilder scenario) {
         class CameraTrace implements Consumer<RenderFrameEvent.Post> {
             double lastTime, lastZ, maxJump, maxError, maxRoll;
+            boolean samplingRoll;
             int cockpitFrames, chaseFrames, riderFrames;
             double maxDrift, maxTiltError, maxTilt;
             final Quaternionf lastRotation = new Quaternionf();
@@ -142,7 +145,7 @@ public final class FlightScenario implements UIScenario {
             @Override
             public void accept(RenderFrameEvent.Post event) {
                 var plane = local();
-                if (plane == null || plane.throttle() < 0.9f) return;
+                if (plane == null || (!samplingRoll && plane.throttle() < 0.9f)) return;
                 var camera = Minecraft.getInstance().gameRenderer.getMainCamera();
                 var pose = ESCameraDriver.viewPointFor(camera);
                 if (pose == null) return;
@@ -195,6 +198,10 @@ public final class FlightScenario implements UIScenario {
             float speedStep;
             float previousSpeed;
             float previousStep;
+            int rollTick = -1;
+            float ripple;
+            float releasePeak;
+            int rollDirection;
 
             public void accept(net.neoforged.neoforge.event.tick.ServerTickEvent.Post event) {
                 if (aircraft == null || (!cycling && !aircraft.gearUp())) return;
@@ -202,6 +209,11 @@ public final class FlightScenario implements UIScenario {
                 var rates = body.rotation(new Quaternionf()).transformInverse(body.angularVelocity(new Vector3f()));
                 var delta = rates.sub(previous, new Vector3f());
                 float speed = body.linearVelocity(new Vector3f()).length();
+                if (rollTick >= 0) {
+                    rollTick++;
+                    if (rollDirection == 0 && rollTick >= 18) releasePeak = Math.max(releasePeak, Math.abs(rates.z));
+                    if (rollDirection != 0 && rollTick >= 18) ripple = Math.max(ripple, Math.abs(delta.z));
+                }
                 float step = speed - previousSpeed;
                 if (cycling) {
                     speedStep = Math.max(speedStep, Math.abs(step - previousStep));
@@ -215,6 +227,7 @@ public final class FlightScenario implements UIScenario {
         }
         var cruise = new Cruise();
         scenario.teardown("release keys", context -> {
+            context.mc().getEntityRenderDispatcher().setRenderHitBoxes(false);
             NeoForge.EVENT_BUS.unregister(trace);
             NeoForge.EVENT_BUS.unregister(trace.capture);
             NeoForge.EVENT_BUS.unregister(trace.measure);
@@ -232,7 +245,7 @@ public final class FlightScenario implements UIScenario {
             var pilot = context.player();
             var start = pilot.blockPosition().above(24);
             for (int width = -7; width <= 7; width++) {
-                for (int length = -5; length < 190; length++) {
+                for (int length = -5; length < 900; length++) {
                     context.level().setBlock(start.offset(width, -1, length), Blocks.STONE.defaultBlockState(), 2);
                 }
             }
@@ -253,7 +266,7 @@ public final class FlightScenario implements UIScenario {
                     arm.owner().transform().localPosition(0, 2.35f - local().hostEntity().getEyeHeight(), -4.3f);
                     arm.targetArmLength = 3;
                     arm.rotationLagSpeed = 0;
-                    ClientKeys.hold(KeySpec.raw("key.keyboard.left.alt"), 1);
+                    ClientKeys.hold(KeySpec.raw("key.keyboard.c"), 1);
                     ClientMouse.offer(90 / input().mouseSensitivity, 0);
                 }).serverTicks(5).screenshot("pilot_side").step("restore chase arm", context -> {
                     ClientKeys.clearOverrides();
@@ -262,14 +275,34 @@ public final class FlightScenario implements UIScenario {
                     arm.owner().transform().localPosition(position.x, position.y, position.z);
                     arm.targetArmLength = context.get("armLength");
                     arm.rotationLagSpeed = context.get("armLag");
-                }).server("leave at authored exit", context -> {
+                }).step("departure for distant landing", context -> {
+                    context.put("taxiStart", local().hostEntity().position());
+                    wheel(20);
+                }).serverTicks(38).step("short climb", context -> input().setTargetAngles(0, -6))
+                .serverTicks(45).server("airborne", FlightScenario::motion).step("level off", context -> input().setTargetAngles(0, -2))
+                .timeoutMs(16000).waitUntil("approach", context -> local().hostEntity().position().z - context.<Vec3>get("taxiStart").z > 405)
+                .server("approach height", FlightScenario::motion).step("descend", context -> {
+                    wheel(-20);
+                    input().setTargetAngles(0, 2);
+                }).timeoutMs(14000).waitUntil("land", context -> local().wheelsDownOnGround())
+                .server("touchdown", FlightScenario::motion)
+                .step("stop on distant runway", context -> wheel(-20))
+                .timeoutMs(12000).serverTicks(130).server("leave at authored exit", context -> {
                     var pilot = context.player();
                     var vehicle = pilot.getVehicle();
                     var root = ESEntityRuntime.find(vehicle, FlightComponent.class).owner();
+                    context.check("parked over 500m from spawn", vehicle.position().distanceTo(context.<Vec3>get("taxiStart")) > 500 && vehicle.getDeltaMovement().length() < 0.05, "parked", vehicle.position() + " " + vehicle.getDeltaMovement());
                     context.check("no vanilla box", vehicle.getBbWidth() == 0 && vehicle.getBbHeight() == 0);
                     context.check("ten authored panels", root.findByName("AreoModel").getComponentsInChildren(AerodynamicSurfaceComponent.class, new ArrayList<>()).size() == 10);
                     var shapes = root.findByName("LandingGear").getComponentsInChildren(ColliderComponent.class, new ArrayList<>());
                     context.check("three wheels and struts live", shapes.size() == 6 && shapes.stream().allMatch(shape -> shape.isActive() && shape.isPhysicsCollisionEnabled()));
+                    for (String name : new String[]{"Nose", "MainLeft", "MainRight"}) {
+                        var colliders = root.findByName("LandingGear").findByName(name).getComponentsInChildren(ColliderComponent.class, new ArrayList<>());
+                        float radius = name.equals("Nose") ? 0.2f : 0.31f;
+                        context.check(name + " spherical wheel and box strut", colliders.stream().anyMatch(part ->
+                                part.shape().kind == EsShape.Kind.SPHERE && part.shape().radius == radius && part.offset().lengthSquared() == 0)
+                                && colliders.stream().anyMatch(part -> part.shape().kind == EsShape.Kind.BOX));
+                    }
                     var seat = root.findByName("Pilot").getComponent(SeatComponent.class);
                     var hips = root.levelRotation().transformInverse(pilot.position().subtract(root.levelPosition()).toVector3f())
                             .add(0, (float) pilot.getVehicleAttachmentPoint(vehicle).y, 0);
@@ -279,7 +312,14 @@ public final class FlightScenario implements UIScenario {
                     pilot.stopRiding();
                     context.check("seat released", seat.occupantId() == -1 && vehicle.getControllingPassenger() == null);
                     context.check("exit near door", pilot.position().distanceTo(root.findByName("Exit").levelPosition()) < 1);
-                }).serverTicks(6).step("right click ES cockpit collider", context -> {
+                }).serverTicks(6).server("server checks parked cockpit", context -> {
+                    var plane = context.level().getEntity(context.<Integer>get("plane"));
+                    var root = ESEntityRuntime.find(plane, FlightComponent.class).owner();
+                    var target = root.findByName("Pilot").levelPosition().add(0, 0.7, 0);
+                    var eye = context.player().getEyePosition();
+                    var hit = ProjectileUtil.getEntityHitResult(context.player(), eye, target, new AABB(eye, target).inflate(1), entity -> entity == plane, 36);
+                    context.check("server can target parked cockpit", hit != null, target, hit);
+                }).step("right click ES cockpit collider", context -> {
                     var client = context.mc();
                     context.check("first person restored on exit", client.options.getCameraType() == CameraType.FIRST_PERSON);
                     client.options.setCameraType(CameraType.THIRD_PERSON_FRONT);
@@ -288,6 +328,16 @@ public final class FlightScenario implements UIScenario {
                     var root = ESEntityRuntime.find(plane, FlightComponent.class).owner();
                     var eye = player.getEyePosition();
                     var target = root.findByName("Pilot").levelPosition().add(0, 0.7, 0);
+                    var entry = root.findByName("PilotEntry").getComponent(ColliderComponent.class);
+                    context.check("distant entry follows pilot", target.distanceTo(entry.worldPositionAbsolute()) < 0.25, target, entry.worldPositionAbsolute());
+                    for (int station = -3; station <= 3; station++) {
+                        var center = target.add(new Vec3(root.levelRotation().transform(new Vector3f(0, 0, station))));
+                        var offset = new Vec3(root.levelRotation().transform(new Vector3f(3, 0, 0)));
+                        var from = center.add(offset);
+                        var to = center.subtract(offset);
+                        var cross = ProjectileUtil.getEntityHitResult(player, from, to, new AABB(from, to).inflate(1), entity -> entity == plane, 36);
+                        context.check("cockpit ray at station " + station, (cross != null) == (Math.abs(station) <= 1));
+                    }
                     var hit = ProjectileUtil.getEntityHitResult(player, eye, target, new AABB(eye, target).inflate(1),
                             entity -> entity.isPickable() && !entity.isSpectator(), player.entityInteractionRange() * player.entityInteractionRange());
                     context.check("ES volume picked in reach", hit != null && hit.getEntity() == plane && eye.distanceTo(hit.getLocation()) <= player.entityInteractionRange());
@@ -320,20 +370,32 @@ public final class FlightScenario implements UIScenario {
                     input().setTargetAngles(context.<Float>get("parkedYaw"), input().targetPitch());
                 }).frames(3).step("free look", context -> {
                     context.put("aimBeforeLook", input().target());
-                    ClientKeys.hold(KeySpec.raw("key.keyboard.left.alt"), 1);
+                    context.put("canopyBeforeLook", local().canopyOpen());
+                    ClientKeys.hold(KeySpec.raw("key.keyboard.c"), 1);
                     ClientMouse.offer(-220, 60);
                 }).serverTicks(5).step("independent view", context -> {
                     Vector3f aim = context.get("aimBeforeLook");
                     var view = context.mc().gameRenderer.getMainCamera().rotation().transform(new Vector3f(0, 0, -1));
                     context.check("look around preserves heading", aim.distance(input().target()) < 0.0001f && aim.angle(view) > 0.3f);
+                    context.check("C leaves canopy alone", local().canopyOpen() == context.<Boolean>get("canopyBeforeLook"));
                     ClientKeys.clearOverrides();
                 }).frames(4).step("chase camera", context -> {
                     var view = context.mc().gameRenderer.getMainCamera().rotation().transform(new Vector3f(0, 0, -1));
-                    context.check("release restores view", view.angle(input().target()) < 0.002f);
+                    Vector3f aim = context.get("aimBeforeLook");
+                    context.check("release restores view", view.angle(aim) < 0.002f && aim.distance(input().target()) < 0.0001f);
                     context.mc().options.hideGui = false;
                     Minecraft.getInstance().options.setCameraType(CameraType.THIRD_PERSON_BACK);
-                })
-                .serverTicks(12).server("rest pose", FlightScenario::motion).screenshot("parked").step("inspect runtime import", context -> {
+                }).serverTicks(5).step("idle is not braking", context -> {
+                    context.check("wheels grounded at zero throttle", local().wheelsDownOnGround() && !local().wheelBraking() && local().throttle() == 0);
+                    wheel(-1);
+                }).serverTicks(5).screenshot("wheel_brake").server("wheel brake without airbrake", context -> {
+                    var flight = ESEntityRuntime.find(context.player().getVehicle(), FlightComponent.class);
+                    context.check("ground brake only", flight.wheelBraking() && !flight.braking() && flight.throttle() == 0);
+                }).step("release wheel brake", context -> {
+                    context.check("predicted wheel brake", local().wheelBraking());
+                    wheel(1);
+                }).serverTicks(5).server("rest pose", FlightScenario::motion).screenshot("parked").step("inspect runtime import", context -> {
+                    context.check("wheel brake releases at idle", !local().wheelBraking() && local().throttle() == 0);
                     NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, false, RenderPlayerEvent.Pre.class, trace.capture);
                     NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, RenderPlayerEvent.Pre.class, trace.measure);
                     var root = local().owner();
@@ -459,12 +521,12 @@ public final class FlightScenario implements UIScenario {
                     arm.owner().transform().localPosition(0, 2.2f - local().hostEntity().getEyeHeight(), 8.4f);
                     arm.targetArmLength = 4;
                     arm.rotationLagSpeed = 0;
-                    ClientKeys.hold(KeySpec.raw("key.keyboard.left.alt"), 1);
+                    ClientKeys.hold(KeySpec.raw("key.keyboard.c"), 1);
                     ClientMouse.offer(65 / input().mouseSensitivity, 8 / input().mouseSensitivity);
                     wheel(5);
                 }).serverTicks(5).screenshot("half_boost").step("measure partial boost", context -> {
                     var instance = local().owner().findByName("afterburner").getComponent(com.lowdragmc.entitystudio.client.fx.PhotonFxPlayerComponent.class).fxInstance();
-                    var tip = (com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter) instance.object("plume23");
+                    var tip = (ParticleEmitter) instance.object("plume" + FlightRig.PLUME_SEGMENTS);
                     context.put("halfLength", tip.transform().localPosition().z);
                     context.put("halfOpacity", tip.getRGBAColor().w);
                     wheel(1);
@@ -479,12 +541,39 @@ public final class FlightScenario implements UIScenario {
                     for (String effect : new String[]{"burner", "afterburner"}) {
                         var player = local().owner().findByName(effect).getComponent(com.lowdragmc.entitystudio.client.fx.PhotonFxPlayerComponent.class);
                         var instance = player.fxInstance();
-                        var emitter = (com.lowdragmc.photon.client.gameobject.emitter.particle.ParticleEmitter) instance.object(effect.equals("burner") ? "glow0" : "plume23");
+                        var emitter = (ParticleEmitter) instance.object(effect.equals("burner") ? "glow0" : "plume" + FlightRig.PLUME_SEGMENTS);
                         if (effect.equals("afterburner")) {
                             float length = emitter.transform().localPosition().z;
                             float opacity = emitter.getRGBAColor().w;
+                            float rootAlpha = ((ParticleEmitter) instance.object("plume0")).getRGBAColor().w;
+                            float middleAlpha = ((ParticleEmitter) instance.object("plume23")).getRGBAColor().w;
+                            context.check("double full plume length", length > 4.4f && length <= 4.831f, 4.83f, length);
+                            context.check("quadratic plume fade", middleAlpha < rootAlpha * 0.3f && middleAlpha > rootAlpha * 0.25f
+                                    && opacity > 0 && opacity < rootAlpha * 0.03f);
+                            var light = (ParticleEmitter) instance.object("light0");
+                            context.check("plume radiance active", light.getRGBAColor().w > 0);
+                            float previousAlpha = 1;
+                            for (int index = 0; index < FlightRig.MACH_RINGS; index++) {
+                                var ring = (ParticleEmitter) instance.object("mach" + index);
+                                float alpha = ring.getRGBAColor().w;
+                                context.check("attached fading Mach ring " + index, alpha > 0 && alpha < previousAlpha
+                                        && Math.abs(ring.transform().localPosition().z - length * FlightRig.ringPosition(index)) < 0.001f);
+                                previousAlpha = alpha;
+                                var peak = (ParticleEmitter) instance.object("shock" + index + "_0");
+                                var edge = (ParticleEmitter) instance.object("shock" + index + "_3");
+                                context.check("Mach cell bright center " + index, peak.getRGBAColor().w > edge.getRGBAColor().w
+                                        && edge.transform().localPosition().z > peak.transform().localPosition().z);
+                            }
                             context.check("boost extends plume", length > context.<Float>get("halfLength") + 0.5f, "longer", length);
                             context.check("boost increases opacity slightly", opacity > context.<Float>get("halfOpacity") && opacity < 0.1f, "faint", opacity);
+                        } else {
+                            var heat = (ParticleEmitter) instance.object("heat0");
+                            var end = (ParticleEmitter) instance.object("heat" + (FlightRig.HEAT_LAYERS - 1));
+                            context.check("stacked exhaust refraction", heat.config.renderer.getMaterials().getFirst().getMaterial()
+                                    instanceof com.lowdragmc.photon.client.gameobject.emitter.data.material.kila.KilaMaterial haze
+                                    && haze.screenDistortion.stack && haze.screenDistortion.vectorOnly && haze.screenDistortion.keepForeground);
+                            context.check("heat fades beyond flame", heat.getRGBAColor().w > end.getRGBAColor().w
+                                    && end.transform().localPosition().z > 5);
                         }
                         int[] empty = {0};
                         instance.advance(820, tick -> {
@@ -569,8 +658,40 @@ public final class FlightScenario implements UIScenario {
                     context.check("gear retracted in cruise", cruise.aircraft.gearUp());
                     context.check("smooth gear transition", cruise.transitionPeak < 0.01f, 0, cruise.transitionPeak);
                     context.check("progressive gear drag", cruise.speedStep < 0.1f, 0, cruise.speedStep);
-                    cruise.aircraft = null;
-                }).step("exit cruise boost", context -> wheel(-2)).serverTicks(60).step("fine diagonal correction", context -> {
+                });
+        for (boolean boosted : new boolean[]{true, false}) {
+            if (!boosted) scenario.step("leave boost", context -> {
+                trace.samplingRoll = true;
+                wheel(-2);
+            }).serverTicks(6)
+                    .step("approach roll threshold", context -> wheel(-3)).serverTicks(86);
+            scenario.server("roll test speed", context -> {
+                float speed = cruise.previousSpeed * 3.6f;
+                context.check("roll speed range", boosted ? speed > 270 : speed >= 225 && speed <= 245,
+                        boosted ? ">270 km/h" : "225-245 km/h", speed);
+                cruise.ripple = cruise.releasePeak = 0;
+            });
+            for (int direction : new int[]{1, -1, 0}) {
+                scenario.server("start roll sample", context -> {
+                    cruise.rollDirection = direction;
+                    cruise.rollTick = 0;
+                }).step("command roll " + direction, context -> {
+                    ClientKeys.clearOverrides();
+                    if (direction != 0) ClientKeys.hold(KeySpec.vanilla(direction > 0 ? "key.left" : "key.right"), 1);
+                }).serverTicks(10).server("roll response", context -> {
+                    if (direction != 0) context.check("prompt roll and reversal", cruise.previous.z * direction > 0.9f,
+                            ">0.9 rad/s in commanded direction", cruise.previous.z);
+                }).serverTicks(20);
+            }
+            scenario.server("roll stability", context -> {
+                context.check("steady roll in both directions", cruise.ripple < 0.04f, "<0.04 rad/s per tick", cruise.ripple);
+                context.check("roll settles after release", cruise.releasePeak < 0.08f, "<0.08 rad/s", cruise.releasePeak);
+                cruise.rollTick = -1;
+                if (!boosted) cruise.aircraft = null;
+            });
+        }
+        scenario.step("restore cruise throttle", context -> wheel(3)).serverTicks(60).step("fine diagonal correction", context -> {
+                    trace.samplingRoll = false;
                     input().setTargetAngles(input().targetYaw() + 1.5f, input().targetPitch() - 0.75f);
                     context.put("fineAim", input().target());
                 }).serverTicks(10).server("fine heading response", context -> {
@@ -585,7 +706,9 @@ public final class FlightScenario implements UIScenario {
                     var offset = flight.owner().levelRotation().transformInverse(new Vector3f(aim));
                     double error = Math.toDegrees(Math.atan2(Math.hypot(offset.x, offset.y), -offset.z));
                     context.check("fine heading converges in two seconds", error < 0.25, "<0.25 degrees", error + " " + offset);
-                }).screenshot("climb").step("toggle canopy and brake", context -> {
+                }).screenshot("climb").step("show aerodynamic centers", context -> context.mc().getEntityRenderDispatcher().setRenderHitBoxes(true))
+                .frames(4).screenshot("aerodynamic_centers").step("toggle canopy and brake", context -> {
+                    context.mc().getEntityRenderDispatcher().setRenderHitBoxes(false);
                     var root = local().owner();
                     context.check("pilot rendered in chase", trace.riderFrames > 2, ">2", trace.riderFrames);
                     context.check("rendered hips stay on seat", trace.maxDrift < 0.01, 0, trace.maxDrift);
@@ -594,10 +717,10 @@ public final class FlightScenario implements UIScenario {
                     context.check("gear latched", local().gearUp());
                     context.check("retracted gear inactive", !local().owner().findByName("LandingGear").isEnabled());
                     ClientKeys.clearOverrides();
-                    ClientKeys.hold(KeySpec.raw("key.keyboard.c"), 1);
+                    ClientKeys.hold(KeySpec.raw("key.keyboard.h"), 1);
                     ClientKeys.hold(KeySpec.raw("key.keyboard.b"), 1);
                 }).serverTicks(16).step("independent switches", context -> {
-                    context.check("simultaneous controls", local().gearUp() && local().braking() && local().canopyOpen());
+                    context.check("simultaneous controls", local().gearUp() && local().braking() && local().canopyOpen() && !local().wheelBraking());
                     var animation = local().owner().getComponentInChildren(AnimationComponent.class);
                     for (String bone : BONES) {
                         Quaternionf initial = context.get(bone);
@@ -607,7 +730,7 @@ public final class FlightScenario implements UIScenario {
                 }).ticks(5).screenshot("pilot").step("airborne free look", context -> {
                     context.put("airAim", input().target());
                     context.put("airNose", local().owner().levelRotation().transform(new Vector3f(0, 0, -1)));
-                    ClientKeys.hold(KeySpec.raw("key.keyboard.left.alt"), 1);
+                    ClientKeys.hold(KeySpec.raw("key.keyboard.c"), 1);
                     ClientMouse.offer(300, 0);
                 }).frames(4).step("airborne view independent of nose", context -> {
                     Vector3f aim = context.get("airAim");
@@ -686,12 +809,16 @@ public final class FlightScenario implements UIScenario {
                     var forward = local().owner().levelRotation().transform(new Vector3f(0, 0, -1));
                     input().setTargetAngles((float) Math.toDegrees(Math.atan2(-forward.x, forward.z)),
                             (float) -Math.toDegrees(Math.asin(Math.clamp(forward.y, -1f, 1f))));
-                }).serverTicks(32).server("settle and exit", context -> {
+                }).serverTicks(32).server("settle", context -> {
                     var vehicle = context.player().getVehicle();
                     var flight = ESEntityRuntime.find(vehicle, FlightComponent.class);
                     var body = flight.owner().getComponent(RigidBodyComponent.class).currentBody();
                     float spin = body.angularVelocity(new Vector3f()).length();
                     context.check("rates settle after releasing controls", spin < 0.25f, "below 0.25 rad/s", spin);
+                }).step("reduce below idle in flight", context -> wheel(-30)).serverTicks(5).server("exit", context -> {
+                    var vehicle = context.player().getVehicle();
+                    var flight = ESEntityRuntime.find(vehicle, FlightComponent.class);
+                    context.check("airborne throttle stops at zero", flight.throttle() == 0 && !flight.wheelsDownOnGround() && !flight.wheelBraking());
                     context.player().stopRiding();
                     context.check("no stale driver", vehicle.getControllingPassenger() == null);
                     context.check("engine idle on exit", flight.throttle() == 0);
